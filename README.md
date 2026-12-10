@@ -1,4 +1,4 @@
-# Einstein Academy exam platform — code review package (rev 4)
+# Einstein Academy exam platform — code review package (rev 5)
 
 Single-academy exam platform (Arabic UI, German exam content) used by one academy:
 students take exams, teachers create groups / open exams / grade, the owner manages
@@ -33,6 +33,63 @@ hosting platform as environment bindings (see "Secrets" below).
    when a chunk fails, warning the user if attempts are still open. Verified with six
    live attempts: call 1 closed 5 and reported `remaining: 1`, call 2 closed the last
    one, both reported the same `stoppedAt`.
+
+## rev 5 changes (same day)
+
+Fifth review round. Five items, all live and tested on temporary data.
+
+**1. Answer merge is newest-wins, per question (was: server always wins).**
+Every answer now carries a timestamp. `migrations/015_answers_ts.sql` adds
+`e2_attempts.answers_ts_json` (`question key → epoch ms`). The autosave merges the timestamps it
+receives with the stored ones (max per key, and a client value is capped at server now + 60s so a
+wrong device clock cannot make an old answer look newest), and `/student/exam`, the start payload
+and the resume payload all return `answers_ts`. The front end keeps the same map (`ANS_TS`), marks
+a question on every answer change, sends it with autosave and submit, and merges with
+`mergeAnswers()`: per question, the newer timestamp wins; an answer that exists on one side only is
+kept; a newer local answer is marked for push instead of being overwritten. When neither side has a
+timestamp (cache written before this version), the screen's answer is kept and pushed.
+
+Tested by extracting `mergeAnswers` from the deployed `script.js` and running it directly:
+server old (ts 100) + local newer (ts 200) → `NEW OFFLINE`, push; server newer (300) + local old
+(200) → `NEW SERVER`, no push; local-only question kept and pushed; server-only question kept;
+empty local does not wipe a saved answer; blanks array newest wins; no timestamps on either side →
+local kept and pushed. Live round trip: autosave with `ats {a2_g1_1: 111111}` → `/student/exam`
+returns `answers_ts {a2_g1_1: 111111}`; a later save with `999999999` is stored.
+
+**2. `purgeOldKeys` no longer deletes current keys.**
+It removed every key starting with `a11Ans:` or `a11Submit:` — which includes the current
+`a11Ans:v2:` / `a11Submit:v2:` keys, so a page reload threw away the local answers and any pending
+submit. It now removes only keys without `:v2:`. Tested with the real function against a fake
+`localStorage`: both current keys survive, both legacy keys are removed.
+
+**3. Every close path reads `closeExpired`'s result.**
+`closeOtherActive` now returns `{closed, failed}` and the start route answers `close_failed` instead
+of pretending the other attempt was closed; the teacher attempts list keeps an attempt visible when
+its close failed instead of dropping it from the list.
+
+**4. The emergency stop is a condition inside the writes, not only a check before them.**
+The final submit `UPDATE` carries `AND NOT EXISTS (SELECT 1 FROM e2_settings WHERE key=
+'emergency_stop_at' AND value<>'')` (submit path only, so the closing paths still work during a
+stop), and a new attempt is created with `INSERT ... SELECT ... WHERE NOT EXISTS (same condition)`.
+Proven at the SQL level on the live database: with the flag on, the guarded attempt INSERT wrote 0
+rows and the guarded submit UPDATE left the attempt `active`; with the flag off the same UPDATE
+submitted it. Live: starting an exam while stopped is refused (`closed` / `emergency`) and no
+attempt row is created.
+
+**5. `migrations/014` is foreign-key safe inside a transaction.**
+The previous version used `PRAGMA foreign_keys=OFF` and renamed the parent table, which fails on D1
+(no FK toggling inside a transaction, and the rename leaves the child tables pointing at a name that
+is about to disappear). The new file never touches the FK pragmas: it creates `e2_attempts_new`,
+copies the rows, rebuilds the two child tables (`e2_results`, `e2_attempt_events`) against the new
+table, drops the old attempts table (nothing references it at that point) and renames the new one,
+then recreates all indexes. Tested with `foreign_keys=ON` inside one transaction on a database built
+from 001..013 with child rows: commit OK, 2 attempts / 2 results / 2 events preserved, old UNIQUE
+gone, children pointing at `e2_attempts`, `foreign_key_check` clean, retake insert accepted. Applied
+to the live D1 after taking an export (`live_before_rev5.sql`): 1 attempt / 1 result preserved, no
+old UNIQUE, the four indexes present, `foreign_key_check` empty, then `015` applied.
+
+A separate throwaway D1 database was not available (the account is at its database limit), so the
+production check was run on the live database with an export taken immediately before it.
 
 ## rev 4 changes (same day)
 
@@ -89,6 +146,8 @@ saved answer.
 Tests run on the live site against temporary groups and students, then deleted; the database is
 back to its baseline (9 students, 2 teachers, 4 groups, 5 exams, 1 attempt, 1 result 8/74,
 0 active attempts, `emergency_stop_at` empty).
+
+The rev 5 tests were run the same way and the database is back to the same baseline.
 
 ## What changed since the first package (10 Dec, rev 2)
 

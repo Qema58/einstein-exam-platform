@@ -442,8 +442,13 @@ async function closeOtherActive(env, me, keepExamId) {
   const rows = await all(env, `SELECT * FROM ${P}attempts WHERE student_id=? AND state='active' AND exam_id<>?`,
     me.id, +keepExamId || 0);
   const closed = [];
-  for (const a of rows) { await closeExpired(env, me, a, 'other_exam'); closed.push(a.exam_id); }
-  return closed;
+  let failed = 0;
+  for (const a of rows) {
+    const res = await closeExpired(env, me, a, 'other_exam');
+    if (res && res.failed) failed++;            /* الإغلاق ماحصلش: مابنقولش للطالب إنه اتقفل */
+    else if (res) closed.push(a.exam_id);
+  }
+  return { closed, failed };
 }
 
 /* ---------- وقت الامتحان: السيرفر هو اللي بيحكم ---------- */
@@ -485,8 +490,13 @@ async function finalizeAttempt(env, me, at, answers, plays, submittedIso, kind, 
   /* لو التسليم جه بنسخة إجابات محددة، شرط النسخة بيدخل في نفس الـ UPDATE:
      atomic، فمستحيل يتصحح على إجابات أقدم من اللي الطالب بعتها. */
   const revGuard = (expectRev === null || expectRev === undefined) ? '' : ' AND answer_revision=?';
+  /* التسليم النهائي بيتقفل بالإيقاف الطارئ كمان، في نفس الـUPDATE:
+     تسليم وصل بعد الإيقاف مابيكتبش نتيجة على محاولة المفروض تتقفل بالإجابات المحفوظة.
+     مسارات الإغلاق (closeExpired) مستثناة لأنها هي اللي بتقفل وقت الإيقاف. */
+  const emGuard = (kind === 'submit')
+    ? ` AND NOT EXISTS (SELECT 1 FROM ${P}settings WHERE key='emergency_stop_at' AND value<>'')` : '';
   const updStmt = env.DB.prepare(`UPDATE ${P}attempts SET state='submitted', submitted_at=?, answers_json=?, plays_json=?, score=?, total=?, pct=?,
-        review_state=? WHERE id=? AND state='active'${revGuard}`);
+        review_state=? WHERE id=? AND state='active'${revGuard}${emGuard}`);
   const updBinds = [submittedIso, JSON.stringify(answers), JSON.stringify(plays), g.score, g.total, pct, needsReview ? 'pending' : null, at.id];
   if (revGuard) updBinds.push(expectRev);
   const batch = await env.DB.batch([
@@ -511,6 +521,7 @@ async function finalizeAttempt(env, me, at, answers, plays, submittedIso, kind, 
     /* محاولة اتقفلت من مسار تاني في نفس اللحظة: مفيش كتابة تانية.
        ولو السبب إن النسخة اتقدمت (autosave أحدث وصل قبل التسليم) بنقولها صريحة
        عشان الطالب يعيد التسليم بأحدث إجابات بدل ما يتصحح على نسخة قديمة. */
+    if (kind === 'submit' && await emergencyOn(env)) return { emergency: true };
     const now = await one(env, `SELECT state, answer_revision FROM ${P}attempts WHERE id=?`, at.id);
     if (revGuard && now && now.state === 'active' && +now.answer_revision !== +expectRev)
       return { conflict: true, revision: +now.answer_revision };
@@ -524,6 +535,22 @@ async function finalizeAttempt(env, me, at, answers, plays, submittedIso, kind, 
 /* قفل المحاولة بعد انتهاء وقتها بالإجابات المحفوظة على السيرفر */
 /* محاولة اتقفلت عشان الطالب بدأ امتحان تاني ومفيش فيها أي إجابة:
    بتتسجّل ملغاة من غير نتيجة، والطالب مايقدرش يبدأها تاني لوحده — المدرس بس يفتح إعادة. */
+/* دمج أوقات الإجابات: الأحدث لكل سؤال بيكسب. القيمة الجاية من الشاشة مابتسبقش
+   وقت السيرفر، فساعة جهاز غلط مابتخليش إجابة قديمة تبان أحدث من الحفظ الحقيقي. */
+function mergeTs(storedJson, incoming) {
+  let base = {};
+  try { base = JSON.parse(storedJson || '{}') || {}; } catch (x) { base = {}; }
+  if (!incoming || typeof incoming !== 'object') return Object.keys(base).length ? base : null;
+  const cap = Date.now() + 60000;
+  const out = Object.assign({}, base);
+  Object.keys(incoming).forEach(k => {
+    let v = +incoming[k];
+    if (!isFinite(v) || v <= 0) return;
+    if (v > cap) v = cap;
+    if (!out[k] || v > +out[k]) out[k] = v;
+  });
+  return Object.keys(out).length ? out : null;
+}
 function noAnswers(a) {
   try {
     const o = (a && typeof a === 'object') ? a : {};
@@ -788,7 +815,8 @@ async function examRoutes(env, me, path, method, body, request) {
           attempt: { id: c.attempt.id, version_id: c.attempt.exam_version_id,
             started_at: c.attempt.started_at, deadline_at: c.attempt.deadline_at,
             revision: +c.attempt.answer_revision || 0,
-            answers: JSON.parse(c.attempt.answers_json || '{}'), plays: JSON.parse(c.attempt.plays_json || '{}') } });
+            answers: JSON.parse(c.attempt.answers_json || '{}'), plays: JSON.parse(c.attempt.plays_json || '{}'),
+            answers_ts: JSON.parse(c.attempt.answers_ts_json || '{}') } });
       }
       if (e.state === 'pending_review') {
         return json({ ok: true, state: 'pending_review', exams: list,
@@ -856,7 +884,8 @@ async function examRoutes(env, me, path, method, body, request) {
           attempt: { id: c.attempt.id, version_id: c.attempt.exam_version_id,
             started_at: c.attempt.started_at, deadline_at: c.attempt.deadline_at,
             revision: +c.attempt.answer_revision || 0,
-            answers: JSON.parse(c.attempt.answers_json || '{}'), plays: JSON.parse(c.attempt.plays_json || '{}') } });
+            answers: JSON.parse(c.attempt.answers_json || '{}'), plays: JSON.parse(c.attempt.plays_json || '{}'),
+            answers_ts: JSON.parse(c.attempt.answers_ts_json || '{}') } });
       }
       if (retakeOk) {
         /* الإعادة المفتوحة من المدرس بتتخطى نافذة الوقت بس،
@@ -867,7 +896,10 @@ async function examRoutes(env, me, path, method, body, request) {
       /* امتحان واحد في الوقت نفسه: أي محاولة شغالة لامتحان تاني بتتقفل الأول
          (بالإجابات المحفوظة) وبعدها الطالب يقدر يبدأ. */
       const others = await all(env, `SELECT id,exam_id FROM ${P}attempts WHERE student_id=? AND state='active' AND exam_id<>?`, me.id, e.exam_id);
-      if (others.length) await closeOtherActive(env, me, e.exam_id);
+      if (others.length) {
+        const co = await closeOtherActive(env, me, e.exam_id);
+        if (co.failed) return fail('close_failed', 409, { reason: 'other_exam' });
+      }
       const started = new Date();
       const deadline = new Date(started.getTime() + e.duration_min * 60000).toISOString();
       /* المجموعة والمدرس بيتثبّتوا على المحاولة لحظة البدء، مش بيتحسبوا وقت التسليم */
@@ -882,15 +914,23 @@ async function examRoutes(env, me, path, method, body, request) {
          ولو التانية سبقتنا بنقفلها ونعيد المحاولة */
       for (let attemptTry = 0; attemptTry < 3; attemptTry++) {
         const left = await all(env, `SELECT id FROM ${P}attempts WHERE student_id=? AND state='active' AND exam_id<>?`, me.id, e.exam_id);
-        if (left.length) await closeOtherActive(env, me, e.exam_id);
+        if (left.length) {
+          const co = await closeOtherActive(env, me, e.exam_id);
+          if (co.failed) return fail('close_failed', 409, { reason: 'other_exam' });
+        }
         try {
-          await run(env, `INSERT INTO ${P}attempts(student_id,exam_id,exam_version_id,session_id,started_at,deadline_at,state,answers_json,plays_json,group_id,teacher_id,attempt_no,retake_of,opened_by,opened_at)
-            VALUES(?,?,?,?,?,?,'active','{}','{}',?,?,?,?,?,?)`,
+          /* الإيقاف الطارئ شرط في نفس الإدخال: محاولة جديدة مابتتفتحش بعد الإيقاف
+             حتى لو العلم اتكتب بين الفحص والكتابة. */
+          const ins = await run(env, `INSERT INTO ${P}attempts(student_id,exam_id,exam_version_id,session_id,started_at,deadline_at,state,answers_json,plays_json,group_id,teacher_id,attempt_no,retake_of,opened_by,opened_at)
+            SELECT ?,?,?,?,?,?,'active','{}','{}',?,?,?,?,?,?
+            WHERE NOT EXISTS (SELECT 1 FROM ${P}settings WHERE key='emergency_stop_at' AND value<>'')`,
             me.id, e.exam_id, startVerId, (c.sess && c.sess.kind === 'group' && c.sess.id) ? c.sess.id : null, started.toISOString(), deadline,
             startGroupId, startTeacherId,
             prev ? ((+prev.attempt_no || 1) + 1) : 1, prev ? prev.id : null,
             prev ? prev.retake_allowed_by : null, prev ? prev.retake_allowed_at : null);
-          break;
+          if (ins && ins.meta && ins.meta.changes === 1) break;
+          if (await emergencyOn(env)) return fail('emergency_stop', 409, { started: false });
+          continue;
         } catch (insErr) {
           if (!/UNIQUE/i.test(String((insErr && insErr.message) || insErr))) throw insErr;
         }
@@ -952,13 +992,16 @@ async function examRoutes(env, me, path, method, body, request) {
       /* الإيقاف الطارئ جزء من شرط الحفظ نفسه: لو العلم اتكتب بين الفحص والكتابة
          الحفظ مابيعديش، فمفيش إجابة بتتحفظ بعد الإيقاف. */
       const guard = ` AND NOT EXISTS (SELECT 1 FROM ${P}settings WHERE key='emergency_stop_at' AND value<>'')`;
+      /* كل حفظ بياخد أوقات الإجابات (key → ms) وبيحتفظ بالأحدث لكل سؤال،
+         فالدمج بعد كده بيقدر يعرف مين الأحدث: السيرفر ولا الشاشة. */
+      const tsJson = JSON.stringify(mergeTs(at.answers_ts_json, b.ats) || {});
       const upd = rev === null
-        ? await run(env, `UPDATE ${P}attempts SET answers_json=?, plays_json=?, autosave_at=?, answer_revision=answer_revision+1
+        ? await run(env, `UPDATE ${P}attempts SET answers_json=?, plays_json=?, answers_ts_json=?, autosave_at=?, answer_revision=answer_revision+1
             WHERE id=? AND state='active'` + guard,
-            JSON.stringify(b.answers || {}), JSON.stringify(b.plays || {}), nowIso(), at.id)
-        : await run(env, `UPDATE ${P}attempts SET answers_json=?, plays_json=?, autosave_at=?, answer_revision=answer_revision+1
+            JSON.stringify(b.answers || {}), JSON.stringify(b.plays || {}), tsJson, nowIso(), at.id)
+        : await run(env, `UPDATE ${P}attempts SET answers_json=?, plays_json=?, answers_ts_json=?, autosave_at=?, answer_revision=answer_revision+1
             WHERE id=? AND state='active' AND answer_revision=?` + guard,
-            JSON.stringify(b.answers || {}), JSON.stringify(b.plays || {}), nowIso(), at.id, rev);
+            JSON.stringify(b.answers || {}), JSON.stringify(b.plays || {}), tsJson, nowIso(), at.id, rev);
       if (!upd || !upd.meta || upd.meta.changes !== 1) {
         const cur = await one(env, `SELECT state, answer_revision FROM ${P}attempts WHERE id=?`, at.id);
         if (cur && cur.state === 'active' && rev !== null) {
@@ -973,7 +1016,8 @@ async function examRoutes(env, me, path, method, body, request) {
         }
         return fail('attempt_closed', 409, { state: cur ? cur.state : 'gone' });
       }
-      return json({ ok: true, at: nowIso(), revision: rev === null ? (+at.answer_revision || 0) + 1 : rev + 1 });
+      return json({ ok: true, at: nowIso(), revision: rev === null ? (+at.answer_revision || 0) + 1 : rev + 1,
+        answers_ts: mergeTs(at.answers_ts_json, b.ats) || {} });
     }
 
     if (path === '/student/attempt/submit' && method === 'POST') {
@@ -1010,7 +1054,11 @@ async function examRoutes(env, me, path, method, body, request) {
         if (!res || res.failed) return fail('close_failed', 409, { reason: 'time_up' });
         return attemptDoneJson(res, me);
       }
+      /* أوقات الإجابات بتتسجل مع التسليم كمان، عشان أي مزامنة بعد كده تعرف مين الأحدث */
+      const subTs = mergeTs(at.answers_ts_json, b.ats);
+      if (subTs) await run(env, `UPDATE ${P}attempts SET answers_ts_json=? WHERE id=?`, JSON.stringify(subTs), at.id);
       const res = await finalizeAttempt(env, me, at, b.answers || {}, b.plays || {}, nowIso(), 'submit', null, subRev);
+      if (res && res.emergency) return fail('emergency_stop', 409, { submitted: false });
       if (res && res.conflict) return fail('revision_conflict', 409, { revision: res.revision });
       return attemptDoneJson(res, me);
     }
@@ -1923,7 +1971,11 @@ function resultPayload(r, code, opts) {
         if (pastDeadline(r, 0)) {
           const at = await one(env, `SELECT * FROM ${P}attempts WHERE id=?`, r.id);
           const st = await one(env, `SELECT id,name FROM ${P}students WHERE id=?`, r.student_id);
-          if (at && st) { await closeExpired(env, st, at); settled++; }
+          if (at && st) {
+            const res = await closeExpired(env, st, at);
+            if (res && res.failed) { live.push(r); continue; }   /* فشل الإغلاق: المحاولة تفضل معروضة */
+            settled++;
+          }
           continue;
         }
         live.push(r);

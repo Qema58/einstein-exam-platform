@@ -34,15 +34,50 @@ function setAttemptTag(at) {
   SAVE_REV = 0; SAVE_BUSY = false; SAVE_DIRTY = false;
   ATTEMPT_TAG = (at && at.id ? String(at.id) : "0") + ":" + (at && at.version_id ? String(at.version_id) : "0");
 }
+/* وقت آخر تعديل لكل سؤال (ms). بيمشي مع الحفظ ومع السيرفر، والدمج بياخد الأحدث. */
+let ANS_TS = {};
+function markAns(id) { if (id) ANS_TS[id] = Date.now(); }
+/* MERGE_BEGIN */
+function isEmptyAns(v) {
+  return v === undefined || v === null || v === ''
+    || (Array.isArray(v) && v.every(x => x === null || x === undefined || String(x).trim() === ''));
+}
+function mergeAnswers(srv, srvTs, local, localTs) {
+  /* دمج إجابات السيرفر مع الشاشة: كل سؤال لوحده، والأحدث وقته هو اللي يكسب.
+     إجابة موجودة في مكان واحد بس بتتحفظ، وإجابة محلية أحدث من السيرفر بتتعلّم
+     للرفع (push) بدل ما تتكتب فوقها نسخة أقدم. */
+  const a = {}, t = {};
+  let push = false;
+  const keys = {};
+  [srv || {}, local || {}].forEach(o => Object.keys(o).forEach(k => { keys[k] = 1; }));
+  Object.keys(keys).forEach(k => {
+    const sv = (srv || {})[k], lv = (local || {})[k];
+    const st = +((srvTs || {})[k]) || 0, lt = +((localTs || {})[k]) || 0;
+    const sEmpty = isEmptyAns(sv), lEmpty = isEmptyAns(lv);
+    if (sEmpty && lEmpty) { a[k] = sEmpty ? sv : lv; t[k] = Math.max(st, lt) || 0; return; }
+    if (lEmpty) { a[k] = sv; t[k] = st; return; }
+    if (sEmpty) { a[k] = lv; t[k] = lt; push = true; return; }
+    /* لو مفيش وقت لأي من النسختين (كاش قديم قبل تسجيل الأوقات) بنمشي على
+       إجابة الشاشة ونرفعها: الأحدث معروف، وده الاتجاه الآمن لشغل الطالب. */
+    if (lt > st || (lt === 0 && st === 0)) { a[k] = lv; t[k] = lt || Date.now(); push = true; }
+    else { a[k] = sv; t[k] = st; }
+  });
+  return { answers: a, ts: t, push: push };
+}
+/* MERGE_END */
 function ansKey() { return "a11Ans:v2:" + studentCode + ":" + ATTEMPT_TAG; }
 function subKey() { return "a11Submit:v2:" + studentCode + ":" + ATTEMPT_TAG; }
-/* مفاتيح الصيغة القديمة (من غير معرّف المحاولة) مابتنفعش لأي محاولة — بتتشال */
+/* مفاتيح الصيغة القديمة (من غير :v2:) بس هي اللي بتتشال.
+   مفاتيح النسخة الحالية فيها معرّف المحاولة وبتمسك إجابات وتسليمات معلقة،
+   فحذفها كان بيرمي شغل الطالب مع كل إعادة تحميل. */
 function purgeOldKeys() {
   try {
     const kill = [];
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && (k.indexOf("a11Ans:") === 0 || k.indexOf("a11Submit:") === 0)) kill.push(k);
+      if (!k) continue;
+      const legacy = (k.indexOf("a11Ans:") === 0 || k.indexOf("a11Submit:") === 0) && k.indexOf(":v2:") === -1;
+      if (legacy) kill.push(k);
     }
     kill.forEach(k => localStorage.removeItem(k));
   } catch (x) {}
@@ -503,7 +538,7 @@ function bind() {
   document.querySelectorAll(".opt").forEach(el => {
     el.addEventListener("click", () => {
       const id = el.getAttribute("data-opt"), j = +el.getAttribute("data-j");
-      ANSWERS[id] = j;
+      ANSWERS[id] = j; markAns(id);
       document.querySelectorAll('[data-opt="' + id + '"]').forEach(o => o.classList.remove("sel"));
       el.classList.add("sel");
       el.querySelector("input").checked = true;
@@ -515,12 +550,12 @@ function bind() {
     inp.addEventListener("input", () => {
       const id = inp.getAttribute("data-item"), k = +inp.getAttribute("data-k");
       if (!Array.isArray(ANSWERS[id])) ANSWERS[id] = [];
-      ANSWERS[id][k] = inp.value;
+      ANSWERS[id][k] = inp.value; markAns(id);
       update(); save();
     });
   });
   document.querySelectorAll("textarea[data-text]").forEach(t => {
-    t.addEventListener("input", () => { ANSWERS[t.getAttribute("data-text")] = t.value; update(); save(); });
+    t.addEventListener("input", () => { const id = t.getAttribute("data-text"); ANSWERS[id] = t.value; markAns(id); update(); save(); });
   });
   document.querySelectorAll(".uml-sec button").forEach(b => {
     b.addEventListener("click", e => {
@@ -582,16 +617,15 @@ async function resyncFromServer() {
   if (st.state !== "running" || !st.attempt) { if (closedErr(st)) stopSaving(); return false; }
   if (typeof st.attempt.revision === "number") SAVE_REV = st.attempt.revision;
   const srv = st.attempt.answers || {};
-  /* نسخة السيرفر هي المرجع: بتتكتب على الشاشة، والمحلي بيكمّل الأسئلة اللي
-     السيرفر مفيهوش إجابة ليها بس. مفيش نسخة محلية قديمة بتكتب فوق أحدث حفظ. */
-  Object.keys(srv).forEach(k => {
-    const v = srv[k];
-    const empty = v === undefined || v === null || v === ''
-      || (Array.isArray(v) && v.every(x => x === null || x === undefined || String(x).trim() === ''));
-    if (!empty || ANSWERS[k] === undefined) ANSWERS[k] = v;
-  });
+  /* مفيش «السيرفر دايمًا يكسب» ولا «الشاشة دايمًا تكسب»: كل سؤال بيقارن بوقته،
+     والأحدث هو اللي بيتحفظ. لو المحلي أحدث من المحفوظ على السيرفر بنعلّمه للرفع. */
+  const mg = mergeAnswers(srv, st.attempt.answers_ts || {}, ANSWERS, ANS_TS);
+  Object.keys(ANSWERS).forEach(k => { delete ANSWERS[k]; });
+  Object.assign(ANSWERS, mg.answers);
+  ANS_TS = mg.ts;
+  if (mg.push) SAVE_DIRTY = true;
   Object.keys(st.attempt.plays || {}).forEach(k => { PLAY_COUNT[k] = Math.max(PLAY_COUNT[k] || 0, +st.attempt.plays[k] || 0); });
-  try { localStorage.setItem(ansKey(), JSON.stringify({ a: ANSWERS, p: PLAY_COUNT, at: Date.now() })); } catch (x) {}
+  try { localStorage.setItem(ansKey(), JSON.stringify({ a: ANSWERS, p: PLAY_COUNT, t: ANS_TS, at: Date.now() })); } catch (x) {}
   try { render(); restore(); } catch (x) {}
   return true;
 }
@@ -602,7 +636,7 @@ async function flushSave() {
   while (SAVE_DIRTY && live() && !done) {
     SAVE_DIRTY = false;
     saveTag("saving");
-    const r = await api("/student/attempt/autosave", exb({ answers: buildAnswers(), plays: PLAY_COUNT, revision: SAVE_REV }));
+    const r = await api("/student/attempt/autosave", exb({ answers: buildAnswers(), plays: PLAY_COUNT, revision: SAVE_REV, ats: ANS_TS }));
     if (r && r.ok) {
       if (typeof r.revision === "number") SAVE_REV = r.revision;
       onSave(r);
@@ -633,7 +667,7 @@ function scheduleRetry() {
 function save() {
   if (!ATTEMPT_TAG) return;
   try {
-    localStorage.setItem(ansKey(), JSON.stringify({ a: ANSWERS, p: PLAY_COUNT, at: Date.now() }));
+    localStorage.setItem(ansKey(), JSON.stringify({ a: ANSWERS, p: PLAY_COUNT, t: ANS_TS, at: Date.now() }));
   } catch (x) {}
   if (!live() || done) return;
   clearTimeout(autoT);
@@ -655,6 +689,7 @@ function restore() {
         || (Array.isArray(srv) && srv.every(x => x === null || x === undefined || String(x).trim() === ''));
       if (empty) ANSWERS[k] = d.a[k];
     });
+    Object.keys(d.t || {}).forEach(k => { ANS_TS[k] = Math.max(ANS_TS[k] || 0, +d.t[k] || 0); });
     Object.keys(d.p || {}).forEach(k => { PLAY_COUNT[k] = Math.max(PLAY_COUNT[k] || 0, d.p[k] || 0); });
     /* إعادة الرسم بالقيم المحفوظة */
     Object.keys(ANSWERS).forEach(id => {
@@ -775,7 +810,7 @@ async function startAttempt() {
   setServerNow(s.server_now);
   setDeadline(s.attempt && s.attempt.deadline_at);
   showExam();
-  if (s.attempt && s.attempt.answers) applyAnswers(s.attempt.answers, s.attempt.plays || {});
+  if (s.attempt && s.attempt.answers) applyAnswers(s.attempt.answers, s.attempt.plays || {}, s.attempt.answers_ts || {});
   /* الكاش المحلي بعد إجابات السيرفر: بيكمّل الفراغات بس */
   restore();
   startClock();
@@ -787,8 +822,9 @@ function applyExam(payload) {
   prepare();
 }
 
-function applyAnswers(answers, plays) {
+function applyAnswers(answers, plays, ts) {
   Object.keys(answers || {}).forEach(k => { if (ANSWERS[k] === undefined) ANSWERS[k] = answers[k]; });
+  Object.keys(ts || {}).forEach(k => { ANS_TS[k] = Math.max(ANS_TS[k] || 0, +ts[k] || 0); });
   Object.keys(plays || {}).forEach(k => { if (!PLAY_COUNT[k]) PLAY_COUNT[k] = plays[k]; });
   redrawAnswers();
 }
@@ -901,7 +937,7 @@ async function loadExamState() {
     setServerNow(st.server_now);
     setDeadline(st.attempt && st.attempt.deadline_at);
     showExam();
-    applyAnswers(st.attempt.answers || {}, st.attempt.plays || {});
+    applyAnswers(st.attempt.answers || {}, st.attempt.plays || {}, st.attempt.answers_ts || {});
     /* إجابات السيرفر هي المرجع؛ الكاش المحلي بيكمّل الفراغات بعدها */
     restore();
     saveTag("saved", new Date().toISOString());
@@ -1084,7 +1120,7 @@ async function submitExam(auto) {
   $("subBtn").disabled = true;
   /* payload بـ let: التسليم بنسخة قديمة بيعيد المحاولة بنسخة محدّثة (كان بـ const
      والريسيلت: TypeError وقت التسليم فالطالب يفضل معلّق والأزرار مقفولة) */
-  let payload = exb({ answers: buildAnswers(), plays: PLAY_COUNT, revision: SAVE_REV });
+  let payload = exb({ answers: buildAnswers(), plays: PLAY_COUNT, revision: SAVE_REV, ats: ANS_TS });
   let r;
   try {
     r = await api("/student/attempt/submit", payload);
@@ -1095,7 +1131,7 @@ async function submitExam(auto) {
       const okSync = await resyncFromServer();
       if (!okSync) { r = { ok: false, error: "sync_failed" }; }
       else {
-        payload = Object.assign({}, payload, { answers: buildAnswers(), plays: PLAY_COUNT, revision: SAVE_REV });
+        payload = Object.assign({}, payload, { answers: buildAnswers(), plays: PLAY_COUNT, revision: SAVE_REV, ats: ANS_TS });
         r = await api("/student/attempt/submit", payload);
         if (r && r.error === "revision_conflict")
           r = { ok: false, error: "sync_failed" };
