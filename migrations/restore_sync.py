@@ -25,6 +25,8 @@ COLUMNS = {
 }
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS e2_attempts_student_exam ON e2_attempts(student_id, exam_id, id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_attempt_active ON e2_attempts(student_id) WHERE state='active'",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_attempt_no ON e2_attempts(student_id, exam_id, attempt_no)",
 ]
 
 def main(path):

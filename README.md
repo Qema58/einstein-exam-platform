@@ -7,6 +7,33 @@ teachers, levels and exams.
 No secrets are included. The only secret material the code needs is supplied by the
 hosting platform as environment bindings (see "Secrets" below).
 
+## rev 3 changes (same day)
+
+1. **Every path that closes an attempt passes the answer revision.** `closeExpired()`
+   (time up, emergency stop, starting another exam) now re-reads the attempt, grades the
+   answers stored on the server (never an older in-memory copy), passes
+   `answer_revision` into the conditional `UPDATE`, and retries up to three times when a
+   newer autosave lands in the same instant. Manual submit requires a `revision`
+   (`409 revision_required` when missing) and rejects a mismatch.
+2. **The front end resyncs instead of resending stale answers.** On a 409 the client
+   calls `resyncFromServer()`: it fetches the live state, adopts the server revision,
+   merges (server answers fill the gaps, the current screen wins on questions it has),
+   then saves/submits once. A second conflict stops with a message instead of looping.
+   On resume the server copy wins; the local cache only fills questions the server has
+   no answer for.
+3. **DB constraints for attempts.** `ux_attempt_active` (unique, `student_id`, partial
+   `WHERE state='active'`) and `ux_attempt_no` (unique, `student_id`, `exam_id`,
+   `attempt_no`) are now in `migrations/013_schema_complete.sql` and in
+   `restore_sync.py`, and were applied to the live database. Verified: two simultaneous
+   start requests leave exactly one active attempt; a raw insert of a second active
+   attempt is refused by the DB; a duplicate `attempt_no` is refused; a retake creates
+   `attempt_no = 2`; a restored backup gets both indexes.
+4. **Emergency stop.** Chunk lowered to 5 attempts per request, the stop timestamp is
+   written once (later chunks keep the original time), and the admin screen keeps going
+   when a chunk fails, warning the user if attempts are still open. Verified with six
+   live attempts: call 1 closed 5 and reported `remaining: 1`, call 2 closed the last
+   one, both reported the same `stoppedAt`.
+
 ## What changed since the first package (10 Dec, rev 2)
 
 1. **No questions before the attempt starts.** `GET /student/exam` used to return the

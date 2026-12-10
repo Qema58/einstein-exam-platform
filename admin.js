@@ -259,13 +259,20 @@ async function loadOwner() {
 $('oMaster').onchange = async e => { await api('/owner/master', { open: e.target.checked }); };
 $('oStop').onclick = async () => {
   if (!confirm('إيقاف طارئ لكل المحاولات الجارية؟')) return;
-  /* الإيقاف بيقفل المحاولات على دفعات عشان الطلب مايعديش حدود D1 */
-  let guard = 0;
-  while (guard++ < 200) {
+  /* الإيقاف بيقفل المحاولات على دفعات صغيرة عشان الطلب مايعديش حدود D1.
+     لو دفعة فشلت (شبكة أو سيرفر) بنكمّل من اللي بعدها بدل ما نقف،
+     وفي الآخر بنقول للمستخدم إذا كان فيه محاولات لسه. */
+  let guard = 0, failed = 0, remaining = 0;
+  while (guard++ < 500) {
     const r = await api('/owner/emergency-stop', {});
-    if (!r || !r.ok || !r.remaining) break;
+    if (!r || !r.ok) { failed++; if (failed >= 3) break; await new Promise(x => setTimeout(x, 800)); continue; }
+    failed = 0;
+    remaining = r.remaining || 0;
+    if (!remaining) break;
   }
   loadOwner();
+  if (remaining > 0 || failed >= 3)
+    alert('الإيقاف اتسجل، بس فيه محاولات لسه بتتقفل. اضغط «إيقاف طارئ» تاني لحد ما العدد يخلص.');
 };
 $('tAddBtn').onclick = () => {
   const box = $('tAddBox');

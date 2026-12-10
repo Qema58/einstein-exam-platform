@@ -29,3 +29,7 @@ ALTER TABLE e2_sections ADD COLUMN code TEXT;
 ALTER TABLE e2_sections ADD COLUMN audio_json TEXT;
 
 CREATE INDEX IF NOT EXISTS e2_attempts_student_exam ON e2_attempts(student_id, exam_id, id);
+
+-- قيود التكرار: محاولة شغالة واحدة لكل طالب، ورقم محاولة ميتكررش لنفس الطالب/الامتحان.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attempt_active ON e2_attempts(student_id) WHERE state='active';
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attempt_no ON e2_attempts(student_id, exam_id, attempt_no);

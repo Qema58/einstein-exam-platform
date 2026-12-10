@@ -574,6 +574,24 @@ function pushSave() {
   if (SAVE_BUSY) return;
   flushSave();
 }
+/* مزامنة حقيقية مع السيرفر: بنجيب حالته ورقم نسخته وندمج إجابات السيرفر مع الشاشة،
+   بدل ما نبعت نسختنا المحلية القديمة ونكتب فوق أحدث نسخة. */
+async function resyncFromServer() {
+  const st = await api("/student/exam" + exq());
+  if (!st || !st.ok) return false;
+  if (st.state !== "running" || !st.attempt) { if (closedErr(st)) stopSaving(); return false; }
+  if (typeof st.attempt.revision === "number") SAVE_REV = st.attempt.revision;
+  const srv = st.attempt.answers || {};
+  Object.keys(srv).forEach(k => {
+    const local = ANSWERS[k];
+    const empty = local === undefined || local === null || local === ''
+      || (Array.isArray(local) && local.every(x => x === null || x === undefined || String(x).trim() === ''));
+    if (empty) ANSWERS[k] = srv[k];
+  });
+  Object.keys(st.attempt.plays || {}).forEach(k => { PLAY_COUNT[k] = Math.max(PLAY_COUNT[k] || 0, +st.attempt.plays[k] || 0); });
+  return true;
+}
+
 async function flushSave() {
   if (SAVE_BUSY) return;
   SAVE_BUSY = true;
@@ -585,7 +603,9 @@ async function flushSave() {
       if (typeof r.revision === "number") SAVE_REV = r.revision;
       onSave(r);
     } else if (r && r.error === "revision_conflict") {
-      if (typeof r.revision === "number") SAVE_REV = r.revision;
+      /* مش بنبعت نسختنا تاني على طول: بنعمل مزامنة مع السيرفر الأول */
+      const okSync = await resyncFromServer();
+      if (!okSync) { saveTag("offline"); SAVE_BUSY = false; scheduleRetry(); return; }
       SAVE_DIRTY = true;
     } else if (r && r.error === "time_up") { timeUp(); break; }
     else if (closedErr(r)) { stopSaving(); break; }
@@ -621,8 +641,15 @@ function restore() {
     if (!raw) return;
     const d = JSON.parse(raw);
     if (!d || !d.a) return;
-    Object.keys(d.a).forEach(k => { ANSWERS[k] = d.a[k]; });
-    Object.keys(d.p || {}).forEach(k => { PLAY_COUNT[k] = d.p[k]; });
+    /* الاستئناف بيمشي على نسخة السيرفر: الكاش المحلي بيكمّل الأسئلة اللي السيرفر
+       مفيهوش إجابة ليها بس. نسخة قديمة على الجهاز مابتكتبش فوق أحدث نسخة محفوظة. */
+    Object.keys(d.a).forEach(k => {
+      const srv = ANSWERS[k];
+      const empty = srv === undefined || srv === null || srv === ''
+        || (Array.isArray(srv) && srv.every(x => x === null || x === undefined || String(x).trim() === ''));
+      if (empty) ANSWERS[k] = d.a[k];
+    });
+    Object.keys(d.p || {}).forEach(k => { PLAY_COUNT[k] = Math.max(PLAY_COUNT[k] || 0, d.p[k] || 0); });
     /* إعادة الرسم بالقيم المحفوظة */
     Object.keys(ANSWERS).forEach(id => {
       const v = ANSWERS[id];
@@ -1052,11 +1079,18 @@ async function submitExam(auto) {
   let r;
   try {
     r = await api("/student/attempt/submit", payload);
-    /* التسليم بنسخة قديمة؟ بناخد نسخة السيرفر ونسلّم أحدث إجابات عندنا */
+    /* التسليم بنسخة قديمة؟ بنعمل مزامنة حقيقية مع السيرفر (حالته + رقم نسخته + دمج)
+       وبعدها نسلّم النسخة المدمجة مرة واحدة. لو التعارض اتكرر، بنوقف ونقول للطالب
+       بدل ما نفضل نبعت نسخة قديمة في حلقة. */
     if (r && r.error === "revision_conflict") {
-      if (typeof r.revision === "number") SAVE_REV = r.revision;
-      payload = Object.assign({}, payload, { answers: buildAnswers(), revision: SAVE_REV });
-      r = await api("/student/attempt/submit", payload);
+      const okSync = await resyncFromServer();
+      if (!okSync) { r = { ok: false, error: "sync_failed" }; }
+      else {
+        payload = Object.assign({}, payload, { answers: buildAnswers(), plays: PLAY_COUNT, revision: SAVE_REV });
+        r = await api("/student/attempt/submit", payload);
+        if (r && r.error === "revision_conflict")
+          r = { ok: false, error: "sync_failed" };
+      }
     }
   } catch (x) {
     /* أي خطأ غير متوقع مايقفلش شاشة التسليم: الأزرار ترجع والطالب يجرّب تاني */
@@ -1066,7 +1100,9 @@ async function submitExam(auto) {
   $("confirmBtn").disabled = false;
   $("subBtn").disabled = false;
   if (!r || !r.ok) {
-    $("err3").textContent = "تعذّر تسليم الإجابات بسبب مشكلة في الاتصال. إجاباتك محفوظة على جهازك، والسيرفر بيحاول تاني لوحده — سيب الصفحة مفتوحة.";
+    $("err3").textContent = (r && r.error === "sync_failed")
+      ? "إجاباتك اتعدّلت من مكان تاني في نفس الوقت. اضغط «تسليم» تاني بعد ما الصفحة تحدّث — إجاباتك هنا محفوظة."
+      : "تعذّر تسليم الإجابات بسبب مشكلة في الاتصال. إجاباتك محفوظة على جهازك، والسيرفر بيحاول تاني لوحده — سيب الصفحة مفتوحة.";
     if (ATTEMPT_TAG) { try { localStorage.setItem(subKey(), JSON.stringify(payload)); } catch (x) {} }
     /* بنعيد التسليم لوحدنا كل 10 ثواني لحد ما يوصل */
     if (!r || r.error === "network") setTimeout(() => { if (!done) submitExam(true); }, 10000);

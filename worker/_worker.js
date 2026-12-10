@@ -79,7 +79,7 @@ async function checkPassword(pw, stored) {
 const PW_SEAL_LEGACY = 'einstein-e2-teacher-pw-v1';
 const NO_LEVEL_CODE = '—';
 /* عدد المحاولات اللي الإيقاف الطارئ يقفلها في الطلب الواحد (بحد أقصى لاستعلامات D1) */
-const EMERGENCY_CHUNK = 20; // groups no longer carry a level; this row keeps the NOT NULL column valid
+const EMERGENCY_CHUNK = 5; // groups no longer carry a level; this row keeps the NOT NULL column valid
 const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
 const unb64 = (s) => new Uint8Array(atob(String(s)).split('').map(c => c.charCodeAt(0)));
 /* كلمات السر المخزّنة بصيغة قابلة للعرض بتتقفل بمفتاح من سر الإعدادات (PW_SEAL_KEY)،
@@ -548,13 +548,23 @@ async function abandonAttempt(env, at, kind) {
 }
 async function closeExpired(env, me, at, kind) {
   if (!at || at.state !== 'active') return null;
-  let answers = {}, plays = {};
-  try { answers = JSON.parse(at.answers_json || '{}'); } catch (x) {}
-  try { plays = JSON.parse(at.plays_json || '{}'); } catch (x) {}
-  if (kind === 'other_exam' && noAnswers(answers)) return await abandonAttempt(env, at, kind);
-  const dl = deadlineMs(at);
-  return await finalizeAttempt(env, me, at, answers, plays, nowIso(), kind || 'time_up',
-    { deadline_at: at.deadline_at, late_ms: dl ? Date.now() - dl : null });
+  /* كل مسار بيقفل محاولة (وقت خلص، إيقاف طارئ، امتحان تاني) بيمشي بنفس القاعدة:
+     بنقرأ المحاولة من جديد، بنصحح على أحدث إجابات محفوظة، وبنمرر رقم النسخة في شرط الإغلاق.
+     لو autosave أحدث وصل في نفس اللحظة (conflict) بنعيد القراءة والتجربة —
+     عمرها ما بتتصحح على إجابات أقدم من اللي على السيرفر. */
+  for (let i = 0; i < 3; i++) {
+    const fresh = await one(env, `SELECT * FROM ${P}attempts WHERE id=?`, at.id);
+    if (!fresh || fresh.state !== 'active') return null;
+    let answers = {}, plays = {};
+    try { answers = JSON.parse(fresh.answers_json || '{}'); } catch (x) {}
+    try { plays = JSON.parse(fresh.plays_json || '{}'); } catch (x) {}
+    if (kind === 'other_exam' && noAnswers(answers)) return await abandonAttempt(env, fresh, kind);
+    const dl = deadlineMs(fresh);
+    const res = await finalizeAttempt(env, me, fresh, answers, plays, nowIso(), kind || 'time_up',
+      { deadline_at: fresh.deadline_at, late_ms: dl ? Date.now() - dl : null }, +fresh.answer_revision || 0);
+    if (!res || !res.conflict) return res;
+  }
+  return null;
 }
 
 function attemptDoneJson(res, me) {
@@ -763,6 +773,7 @@ async function examRoutes(env, me, path, method, body, request) {
         return json({ ok: true, state: 'running', exam: payload, exams: list, server_now: nowIso(),
           attempt: { id: c.attempt.id, version_id: c.attempt.exam_version_id,
             started_at: c.attempt.started_at, deadline_at: c.attempt.deadline_at,
+            revision: +c.attempt.answer_revision || 0,
             answers: JSON.parse(c.attempt.answers_json || '{}'), plays: JSON.parse(c.attempt.plays_json || '{}') } });
       }
       if (e.state === 'pending_review') {
@@ -829,6 +840,7 @@ async function examRoutes(env, me, path, method, body, request) {
         return json({ ok: true, resumed: true, exam_id: c.attempt.exam_id, exam: payload, server_now: nowIso(),
           attempt: { id: c.attempt.id, version_id: c.attempt.exam_version_id,
             started_at: c.attempt.started_at, deadline_at: c.attempt.deadline_at,
+            revision: +c.attempt.answer_revision || 0,
             answers: JSON.parse(c.attempt.answers_json || '{}'), plays: JSON.parse(c.attempt.plays_json || '{}') } });
       }
       if (retakeOk) {
@@ -954,7 +966,10 @@ async function examRoutes(env, me, path, method, body, request) {
       }
       /* تسليم مبني على نسخة إجابات أقدم من المحفوظ: بيترفض بدل ما يكتب فوق الأحدث */
       const subRev = (b && typeof b.revision === 'number') ? b.revision : null;
-      if (subRev !== null && +at.answer_revision !== subRev)
+      /* التسليم لازم يقول هو مبني على أنهي نسخة: من غير رقم نسخة السيرفر مش قادر
+         يضمن إنه بيصحح على أحدث إجابات. */
+      if (subRev === null) return fail('revision_required', 409, { revision: +at.answer_revision || 0 });
+      if (+at.answer_revision !== subRev)
         return fail('revision_conflict', 409, { revision: +at.answer_revision });
       if (await emergencyOn(env)) {
         const res = await closeExpired(env, me, at, 'emergency_stop');
@@ -1386,8 +1401,10 @@ function resultPayload(r, code, opts) {
       return json({ ok: true, masterOpen: !!b.open });
     }
     if (path === '/owner/emergency-stop' && method === 'POST') {
-      const at = nowIso();
-      await setSetting(env, 'emergency_stop_at', at);
+      /* وقت الإيقاف بيتسجل مرة واحدة بس: الدفعات اللي بعده بتكمّل على نفس الوقت */
+      const prevStop = await setting(env, 'emergency_stop_at', '');
+      const at = prevStop || nowIso();
+      if (!prevStop) await setSetting(env, 'emergency_stop_at', at);
       /* الإيقاف بيقفل المحاولات الشغالة في نفس اللحظة، مش لما الطالب يلمس السيرفر:
          محاولة فيها إجابات محفوظة بتتسجل بنتيجتها، ومحاولة من غير أي إجابة بتتسجّل ملغاة
          من غير نتيجة (زي قاعدة الإلغاء). مفيش محاولة بتفضل «شغالة» بعد الإيقاف. */
