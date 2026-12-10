@@ -1,4 +1,4 @@
-# Einstein Academy exam platform — code review package (rev 2)
+# Einstein Academy exam platform — code review package (rev 4)
 
 Single-academy exam platform (Arabic UI, German exam content) used by one academy:
 students take exams, teachers create groups / open exams / grade, the owner manages
@@ -33,6 +33,62 @@ hosting platform as environment bindings (see "Secrets" below).
    when a chunk fails, warning the user if attempts are still open. Verified with six
    live attempts: call 1 closed 5 and reported `remaining: 1`, call 2 closed the last
    one, both reported the same `stoppedAt`.
+
+## rev 4 changes (same day)
+
+Fourth review round. Four items, all applied to the live site and tested on temporary data.
+
+**1. Old `UNIQUE(student_id, exam_id)` on `e2_attempts` (001_schema.sql:175).**
+The constraint blocked any second attempt for the same student and exam, so an authorized
+retake failed at the database. SQLite cannot drop a constraint in place, so
+`migrations/014_drop_old_attempt_unique.sql` rebuilds the table: same 29 columns without the
+old UNIQUE, rows copied, old table dropped, all four indexes recreated. The real limits stay:
+`ux_attempt_active` (one active attempt per student) and `ux_attempt_no` (unique attempt number
+per student and exam). Applied to the live database; before and after: 1 attempt, 1 result,
+0 active, and `instr(sql,'UNIQUE(student_id, exam_id)') = 0`.
+
+Test on a database built from 001..013 only: the second attempt was refused with
+`UNIQUE constraint failed: e2_attempts.student_id, e2_attempts.exam_id`; after 014 the same
+insert succeeded, a second active attempt was still refused (`ux_attempt_active`) and a duplicate
+`attempt_no` was still refused (`ux_attempt_no`). Live retake through the API: start, submit,
+`/retake`, start again → `attempt_no = 2` and the attempt is active.
+
+**2. A failed close no longer looks like a submit.**
+`closeExpired` used to return `null` when three consecutive attempts failed, and every caller read
+that as success. It now returns `{ failed: true }`, and every caller checks it: the student autosave
+and submit paths (`time_up` and `emergency_stop`), the `/student/exam` and `/student/state` resume
+paths, the teacher close route, and both emergency stop and resume loops return
+`close_failed` (HTTP 409, or 503 on the resume path) instead of a "submitted" screen. The student
+keeps the attempt open and can retry; the teacher is told the close did not happen.
+
+**3. One resync path in the front end.**
+`resyncFromServer()` is now the only place that merges server and screen state, and the server
+wins: server answers are written to the screen, local answers only fill questions the server has
+no answer for, and the merged set is written back to `localStorage`. Every path that used to send
+a stale local copy goes through it first: the retry after a network drop (`scheduleRetry`), the
+pending submit replayed on `online`, the pending submit replayed at resume, and the conflict retry
+inside `flushSave` and `submitExam`. The screen is also restored after the server payload instead
+of before it (`applyAnswers` then `restore()`), so a stale local copy can never overwrite a newer
+saved answer.
+
+**4. One rule for empty attempts, chunked resume, atomic timestamp.**
+- An attempt with no answers is recorded `stopped` with no result on every path (deadline,
+  emergency stop, teacher close, other-exam start). Before, the admin path abandoned it while the
+  student path graded it as zero.
+- `abandonAttempt` is atomic: it updates only when `state='active'` and `answer_revision` still
+  matches the row it read, and a conflict makes `closeExpired` re-read and retry.
+- `/owner/emergency-resume` now closes in chunks of `EMERGENCY_CHUNK` (5) and returns
+  `remaining` / `resumed`, like the stop route; the admin button loops until `remaining` is 0.
+- The stop timestamp is written by one atomic upsert (`ON CONFLICT(key) DO UPDATE ... WHERE value
+  IS NULL OR value=''`), so simultaneous stops keep one timestamp and later chunks reuse it.
+- The emergency check and the answer write are now one statement: the autosave `UPDATE` carries
+  `AND NOT EXISTS (SELECT 1 FROM e2_settings WHERE key='emergency_stop_at' AND value<>'')`, so an
+  answer cannot be saved after the stop flag lands. If the update is refused for that reason the
+  route closes the attempt with `emergency_stop` instead of reporting a revision conflict.
+
+Tests run on the live site against temporary groups and students, then deleted; the database is
+back to its baseline (9 students, 2 teachers, 4 groups, 5 exams, 1 attempt, 1 result 8/74,
+0 active attempts, `emergency_stop_at` empty).
 
 ## What changed since the first package (10 Dec, rev 2)
 

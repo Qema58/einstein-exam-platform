@@ -254,7 +254,22 @@ async function loadOwner() {
     await api(`/owner/teachers/${b.dataset.active}/active`, { active: b.dataset.v === '1' }); loadOwner();
   });
   $('tGrid').querySelectorAll('[data-del]').forEach(b => b.onclick = () => askDelete(+b.dataset.del));
-  if ($('oResume')) $('oResume').onclick = async () => { await api('/owner/emergency-resume', {}); loadOwner(); };
+  if ($('oResume')) $('oResume').onclick = async () => {
+    /* رفع الإيقاف بيقفل المحاولات على دفعات زي الإيقاف نفسه:
+       الطلب الواحد بياخد دفعة صغيرة، والشاشة بتكمّل لحد ما remaining تبقى صفر. */
+    let guard = 0, failed = 0, remaining = 0;
+    while (guard++ < 500) {
+      const r = await api('/owner/emergency-resume', {});
+      if (!r || !r.ok) { failed++; if (failed >= 3) break; await new Promise(x => setTimeout(x, 800)); continue; }
+      failed = 0;
+      remaining = r.remaining || 0;
+      if (!r.resumed) continue;
+      break;
+    }
+    loadOwner();
+    if (remaining > 0 || failed >= 3)
+      alert('رفع الإيقاف اتسجل، بس فيه محاولات لسه بتتقفل. اضغط «رفع الإيقاف» تاني لحد ما العدد يخلص.');
+  };
 }
 $('oMaster').onchange = async e => { await api('/owner/master', { open: e.target.checked }); };
 $('oStop').onclick = async () => {

@@ -582,13 +582,17 @@ async function resyncFromServer() {
   if (st.state !== "running" || !st.attempt) { if (closedErr(st)) stopSaving(); return false; }
   if (typeof st.attempt.revision === "number") SAVE_REV = st.attempt.revision;
   const srv = st.attempt.answers || {};
+  /* نسخة السيرفر هي المرجع: بتتكتب على الشاشة، والمحلي بيكمّل الأسئلة اللي
+     السيرفر مفيهوش إجابة ليها بس. مفيش نسخة محلية قديمة بتكتب فوق أحدث حفظ. */
   Object.keys(srv).forEach(k => {
-    const local = ANSWERS[k];
-    const empty = local === undefined || local === null || local === ''
-      || (Array.isArray(local) && local.every(x => x === null || x === undefined || String(x).trim() === ''));
-    if (empty) ANSWERS[k] = srv[k];
+    const v = srv[k];
+    const empty = v === undefined || v === null || v === ''
+      || (Array.isArray(v) && v.every(x => x === null || x === undefined || String(x).trim() === ''));
+    if (!empty || ANSWERS[k] === undefined) ANSWERS[k] = v;
   });
   Object.keys(st.attempt.plays || {}).forEach(k => { PLAY_COUNT[k] = Math.max(PLAY_COUNT[k] || 0, +st.attempt.plays[k] || 0); });
+  try { localStorage.setItem(ansKey(), JSON.stringify({ a: ANSWERS, p: PLAY_COUNT, at: Date.now() })); } catch (x) {}
+  try { render(); restore(); } catch (x) {}
   return true;
 }
 
@@ -619,9 +623,11 @@ function scheduleRetry() {
     retryT = null;
     if (!inExam() || done) return;
     saveTag("saving");
-    const r = await api("/student/attempt/autosave", exb({ answers: buildAnswers(), plays: PLAY_COUNT, revision: SAVE_REV }));
-    if (!r || !r.ok) { if (r && r.error === "time_up") timeUp(); else if (r && r.error === "revision_conflict") { if (typeof r.revision === "number") SAVE_REV = r.revision; pushSave(); } else if (closedErr(r)) stopSaving(); else { saveTag("offline"); scheduleRetry(); } }
-    else { if (typeof r.revision === "number") SAVE_REV = r.revision; onSave(r); }
+    /* بعد قطع الشبكة مابنبعش النسخة المحلية القديمة: مزامنة مع السيرفر الأول،
+       وبعدها الحفظ العادي بنسخة السيرفر (نفس مسار الحفظ الوحيد). */
+    const okSync = await resyncFromServer();
+    if (!okSync) { if (inExam() && !done) { saveTag("offline"); scheduleRetry(); } return; }
+    pushSave();
   }, 8000);
 }
 function save() {
@@ -770,6 +776,8 @@ async function startAttempt() {
   setDeadline(s.attempt && s.attempt.deadline_at);
   showExam();
   if (s.attempt && s.attempt.answers) applyAnswers(s.attempt.answers, s.attempt.plays || {});
+  /* الكاش المحلي بعد إجابات السيرفر: بيكمّل الفراغات بس */
+  restore();
   startClock();
 }
 
@@ -827,7 +835,6 @@ function showExam() {
   $("who").textContent = studentName;
   $("pill").textContent = "جارٍ الامتحان";
   render();
-  restore();
   fillMeta();
   window.scrollTo(0, 0);
 }
@@ -895,12 +902,14 @@ async function loadExamState() {
     setDeadline(st.attempt && st.attempt.deadline_at);
     showExam();
     applyAnswers(st.attempt.answers || {}, st.attempt.plays || {});
+    /* إجابات السيرفر هي المرجع؛ الكاش المحلي بيكمّل الفراغات بعدها */
+    restore();
     saveTag("saved", new Date().toISOString());
     startClock();
     /* لو كان فيه تسليم متعلّق من قبل ما النت يقطع، بنكمّله */
     try {
       const q = ATTEMPT_TAG ? localStorage.getItem(subKey()) : null;
-      if (q) { const saved = JSON.parse(q); if (saved && saved.answers) setTimeout(() => submitExam(true), 1200); }
+      if (q) { const saved = JSON.parse(q); if (saved && saved.answers) setTimeout(async () => { if (await resyncFromServer()) submitExam(true); }, 1200); }
     } catch (x) {}
     return;
   }
@@ -1270,16 +1279,12 @@ window.addEventListener("online", async () => {
     if (!ATTEMPT_TAG || done) return;
     const raw = localStorage.getItem(subKey());
     if (!raw) return;
-    const p = JSON.parse(raw);
-    if (typeof p.revision !== "number") p.revision = SAVE_REV;
-    let r = await api("/student/attempt/submit", p);
-    /* نسخة قديمة؟ بناخد نسخة السيرفر ونسلّم أحدث إجابات محفوظة عندنا */
-    if (r && r.error === "revision_conflict") {
-      if (typeof r.revision === "number") SAVE_REV = r.revision;
-      r = await api("/student/attempt/submit", Object.assign({}, p, { answers: buildAnswers(), revision: SAVE_REV }));
-    }
-    /* نفس مسار التسليم العادي: نتيجة أو شاشة انتظار التصحيح، مش نتيجة على طول */
-    if (r && r.ok) afterSubmitOk(r);
+    JSON.parse(raw);
+    /* التسليم المعلّق مايتبعتش بنسخته القديمة: مزامنة مع السيرفر الأول،
+       وبعدها نفس مسار التسليم العادي (بيبني أحدث إجابات على الشاشة). */
+    const okSync = await resyncFromServer();
+    if (!okSync) return;
+    submitExam(true);
   } catch (x) {}
 });
 
