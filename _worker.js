@@ -1800,19 +1800,33 @@ function resultPayload(r, code, opts) {
       /* الإعادة بتتفتح على نفس صف المحاولة اللي طلعت منه النتيجة، فمابنستبعدوش:
          بنبص على أي محاولة للطالب في نفس الامتحان، وبنرفض لو فيه إعادة ممنوحة
          على نفس النسخة، أو محاولة شغالة على نفس النسخة. */
-      const clash = await one(env, `SELECT id, state, retake_allowed, attempt_no FROM ${P}attempts
-        WHERE student_id=? AND exam_id=?
-          AND ( (retake_allowed=1 AND retake_version_id=?)
-                OR (state='active' AND exam_version_id=?) )
-        ORDER BY id DESC LIMIT 1`,
-        r.student_id, r.exam_id, r.exam_version_id, r.exam_version_id);
-      if (clash) return fail('retake_granted', 409, {
-        detail: clash.retake_allowed
-          ? 'فيه إعادة ممنوحة على نفس النسخة — الإجابات هتبان للطالب قبل ما يمتحنها تاني'
-          : 'فيه محاولة شغالة على نفس النسخة — الإجابات مش هتتفتح وهي شغالة',
-        attempt_no: clash.attempt_no
-      });
-      await run(env, `UPDATE ${P}results SET review_released=1 WHERE id=?`, rid);
+      /* الفحص والكتابة في نفس الجملة: لو طلب منح إعادة وصل في نفس اللحظة،
+         واحد منهم بس بيكسب ومفيش حالة بيفلت فيها الاتنين. */
+      const relUpd = await run(env, `UPDATE ${P}results SET review_released=1
+        WHERE id=? AND pending_review=0 AND review_released=0
+          AND NOT EXISTS (SELECT 1 FROM ${P}attempts a
+            WHERE a.student_id=${P}results.student_id AND a.exam_id=${P}results.exam_id
+              AND ( (a.retake_allowed=1 AND a.retake_version_id=${P}results.exam_version_id)
+                    OR (a.state='active' AND a.exam_version_id=${P}results.exam_version_id) ))`, rid);
+      if (!relUpd || !relUpd.meta || !relUpd.meta.changes) {
+        const clash = await one(env, `SELECT id, state, retake_allowed, attempt_no FROM ${P}attempts
+          WHERE student_id=? AND exam_id=?
+            AND ( (retake_allowed=1 AND retake_version_id=?)
+                  OR (state='active' AND exam_version_id=?) )
+          ORDER BY id DESC LIMIT 1`,
+          r.student_id, r.exam_id, r.exam_version_id, r.exam_version_id);
+        if (!clash) {
+          const again = await one(env, `SELECT review_released FROM ${P}results WHERE id=?`, rid);
+          if (again && +again.review_released === 1) return json({ ok: true, released: true, already: true });
+          return fail('release_failed', 409, { detail: 'النتيجة ماتفتحتش — جرّب تاني' });
+        }
+        return fail('retake_granted', 409, {
+          detail: clash.retake_allowed
+            ? 'فيه إعادة ممنوحة على نفس النسخة — الإجابات هتبان للطالب قبل ما يمتحنها تاني'
+            : 'فيه محاولة شغالة على نفس النسخة — الإجابات مش هتتفتح وهي شغالة',
+          attempt_no: clash.attempt_no
+        });
+      }
       await audit(env, me, 'teacher.release', 'result:' + rid, { student: r.student_id, exam: r.exam_id }, request);
       return json({ ok: true, released: true });
     }
@@ -1857,7 +1871,15 @@ function resultPayload(r, code, opts) {
         return fail('answers_released', 409, { detail: 'الطالب شاف الإجابات الصح للنسخة دي — اختار نسخة تانية للإعادة' });
       }
       if (at.retake_allowed && +at.retake_version_id === +wantVer) return json({ ok: true, allowed: true, already: true, attempt_no: cur, next_attempt_no: cur + 1, version_id: wantVer, version: ver.version });
-      await run(env, `UPDATE ${P}attempts SET retake_allowed=1, retake_allowed_by=?, retake_allowed_at=?, retake_version_id=? WHERE id=?`, me.id, nowIso(), wantVer, at.id);
+      /* نفس فكرة النشر: الفحص جوه جملة الكتابة، فمستحيل تتفتح إعادة على نسخة
+         الإجابات بتاعتها اتنشرت في نفس اللحظة. */
+      const grantUpd = await run(env, `UPDATE ${P}attempts SET retake_allowed=1, retake_allowed_by=?, retake_allowed_at=?, retake_version_id=?
+        WHERE id=? AND NOT EXISTS (SELECT 1 FROM ${P}results r
+          WHERE r.attempt_id=${P}attempts.id AND r.review_released=1 AND r.exam_version_id=?)`,
+        me.id, nowIso(), wantVer, at.id, wantVer);
+      if (!grantUpd || !grantUpd.meta || !grantUpd.meta.changes) {
+        return fail('answers_released', 409, { detail: 'الطالب شاف الإجابات الصح للنسخة دي — اختار نسخة تانية للإعادة' });
+      }
       await audit(env, me, 'staff.retake_open', 'attempt:' + at.id, { student: sid, exam: eid, version_id: wantVer }, request);
       return json({ ok: true, allowed: true, attempt_no: cur, next_attempt_no: cur + 1, student: st.name,
         version_id: wantVer, version: ver.version });

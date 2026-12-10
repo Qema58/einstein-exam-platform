@@ -1,4 +1,4 @@
-# Einstein Academy exam platform — code review package (rev 8)
+# Einstein Academy exam platform — code review package (rev 9)
 
 Single-academy exam platform (Arabic UI, German exam content) used by one academy:
 students take exams, teachers create groups / open exams / grade, the owner manages
@@ -6,6 +6,48 @@ teachers, levels and exams.
 
 No secrets are included. The only secret material the code needs is supplied by the
 hosting platform as environment bindings (see "Secrets" below).
+
+## rev 9 changes (same day)
+
+Two follow-ups from the rev 8 review.
+
+**1. Sync and save responses are bound to the attempt that asked for them.**
+`SAVE_REV` is reset when a new attempt starts (`setAttemptTag`), but a sync request issued for the
+previous attempt was still in flight and its response, arriving later, raised the revision of the new
+attempt (`Math.max` from rev 8 made it worse). Both paths now capture `ATTEMPT_ID` before the request
+and drop the response when it changed:
+- `resyncFromServer()`: `const atId = ATTEMPT_ID;` … after the response `if (atId !== ATTEMPT_ID) return false;`
+  (checked before the `RESYNC_SEQ` check, so a response from another attempt never merges answers or
+  touches the revision);
+- `flushSave()`: same capture, and `if (atId !== ATTEMPT_ID) break;` before the response is applied
+  (no `SAVE_REV` update, no `onSave`, no retry scheduling from a dead attempt).
+
+Tested in the same Node harness with a mocked `api()`: 4/4 pass.
+- sync issued on attempt 1, attempt 2 starts, old answer arrives → dropped, revision stays 0, no answers merged
+- save issued on attempt 1, attempt 3 starts, response arrives → dropped, revision 0, `onSave` not called
+- normal save within the same attempt still applies
+- same-attempt stale sync is still ignored (rev 8 behaviour kept), and the rev 8 suite still passes 6/6
+
+**2. Release and retake-grant are now single conditional statements (race closed).**
+Both routes checked first and wrote afterwards, so a release and a grant arriving together could both
+pass their check. Both writes now carry the condition inside the statement, so SQLite's write
+serialisation decides the winner:
+- release: `UPDATE results SET review_released=1 WHERE id=? AND pending_review=0 AND review_released=0
+  AND NOT EXISTS (… retake_allowed on this version, or an active attempt on this version)`; if no row
+  changed, it re-reads to return `already`, `pending_review` or `retake_granted`;
+- grant: `UPDATE attempts SET retake_allowed=1 … WHERE id=? AND NOT EXISTS (SELECT 1 FROM results
+  WHERE attempt_id=attempts.id AND review_released=1 AND exam_version_id=?)`.
+
+Tested on the local staging copy:
+- the four behavioural cases from rev 8 still pass 4/4 (grant then release 409; other version 200;
+  release then grant 409; retake in progress 409);
+- race test: 10 rounds, release and grant fired at the same instant with a barrier. Every round
+  exactly one won (one 200, one 409), and in no round did the database end with `review_released=1`
+  and `retake_allowed=1` on the same version: 0 violations.
+
+Browser behaviour re-measured after both changes: idle tab 100 s = 0 writes, one answer + 60 s idle =
+1 write, answer saved on a second device while idle = 0 writes and it appears, emergency stop while
+idle = screen closes with 0 writes.
 
 ## rev 8 changes (same day)
 

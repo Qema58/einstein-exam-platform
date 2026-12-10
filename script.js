@@ -623,7 +623,11 @@ function pushSave() {
 let RESYNC_SEQ = 0;
 async function resyncFromServer() {
   const seq = ++RESYNC_SEQ;
+  const atId = ATTEMPT_ID;
   const st = await api("/student/exam" + exq());
+  /* الرد بيخص المحاولة اللي طلبته. لو المحاولة اتغيّرت في النص (محاولة جديدة
+     بدأت) الرد بيترمي، عشان إجابة أو رقم نسخة من محاولة قديمة مايدخلش الجديدة. */
+  if (atId !== ATTEMPT_ID) return false;
   if (seq !== RESYNC_SEQ) return false;
   if (!st) return false;
   if (!st.ok) { if (closedErr(st)) stopSaving(); return false; }
@@ -651,7 +655,10 @@ async function flushSave() {
   while (SAVE_DIRTY && live() && !done) {
     SAVE_DIRTY = false;
     saveTag("saving");
+    const atId = ATTEMPT_ID;
     const r = await api("/student/attempt/autosave", exb({ answers: buildAnswers(), plays: PLAY_COUNT, revision: SAVE_REV, ats: ANS_TS }));
+    /* رد حفظ بيخص المحاولة اللي بعتته: محاولة جديدة في النص = الرد بيترمي */
+    if (atId !== ATTEMPT_ID) break;
     if (r && r.ok) {
       if (typeof r.revision === "number") SAVE_REV = Math.max(SAVE_REV, +r.revision || 0);
       onSave(r);
