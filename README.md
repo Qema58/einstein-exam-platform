@@ -127,6 +127,16 @@ back to its baseline (9 students, 2 teachers, 4 groups, 5 exams, 1 attempt, 1 re
    and the server defaults to a running attempt); submit crashed with
    "Assignment to constant variable" when the server returned `revision_conflict`.
 
+## Deploy layout
+
+Cloudflare Pages publishes the `site/` folder. Its root holds the static files plus
+`site/_worker.js`, which is the Pages advanced-mode worker and handles every request under
+`/api/v2/*`. `worker/_worker.js` in the development tree is the same file before the copy step
+(`cp worker/_worker.js site/_worker.js`); nothing else is generated. A deploy is:
+
+    CLOUDFLARE_API_TOKEN=... ./node_modules/.bin/wrangler pages deploy site \
+      --project-name einstein-academy-exams --branch main --commit-dirty=true
+
 ## Stack
 
 - **Cloudflare Pages** hosts the static front end and serves it from `site/`.
@@ -146,7 +156,7 @@ back to its baseline (9 students, 2 teachers, 4 groups, 5 exams, 1 attempt, 1 re
 | `admin.html` + `admin.js` + `admin.css` | Staff app: owner + teacher dashboards (groups, students, assignments, results, reviews, teachers, levels) |
 | `builder.js` | Exam builder/editor (sections, questions, options, answer keys, media, versions) |
 | `report.js` | Result report / PDF export view |
-| `worker/_worker.js` | The entire backend: auth, sessions, student exam flow, grading, builder API, reports, media |
+| `_worker.js` | The entire backend: auth, sessions, student exam flow, grading, builder API, reports, media. This is the file that runs on Pages: it is deployed as `site/_worker.js` in the project folder, and the copy here is byte-identical to the deployed one (md5 `960d01a0343854be8ffae9c24ef8d8da`, 143,853 bytes). There is only one worker in this package. |
 | `migrations/*.sql` | D1 schema, applied in numeric order |
 | `migrations/restore_sync.py` | Brings a restored (older) backup up to the current schema |
 | `vendor/*.min.js` | html2canvas, jsPDF |
