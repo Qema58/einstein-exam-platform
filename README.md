@@ -1,4 +1,4 @@
-# Einstein Academy exam platform — code review package (rev 5)
+# Einstein Academy exam platform — code review package (rev 7)
 
 Single-academy exam platform (Arabic UI, German exam content) used by one academy:
 students take exams, teachers create groups / open exams / grade, the owner manages
@@ -6,6 +6,51 @@ teachers, levels and exams.
 
 No secrets are included. The only secret material the code needs is supplied by the
 hosting platform as environment bindings (see "Secrets" below).
+
+## rev 7 changes (same day)
+
+**1. The 30-second heartbeat no longer writes.**
+`setInterval(() => { pushSave(); }, 30000)` called `pushSave()`, which set `SAVE_DIRTY = true` before
+calling `flushSave()`, so every heartbeat wrote one `e2_attempts` row even when the student had
+changed nothing. That is 120 rows per hour of exam per student, the largest single share of the free
+tier's 100,000 rows written per day.
+
+The heartbeat is now `heartbeat()`:
+- if a save is already on its way (the 1.5 s debounce timer is pending) it does nothing;
+- if there are unsaved edits (`SAVE_DIRTY` / `SAVE_BUSY`) it flushes them, as before;
+- otherwise it calls `resyncFromServer()`: one `GET /student/exam`, zero writes, which still refreshes
+  the revision, merges answers written from another device, and closes the screen when the attempt is
+  no longer running.
+
+The debounce timer now clears its own handle (`autoT = null`) so the heartbeat can tell "save pending"
+from "nothing pending".
+
+**2. `resyncFromServer()` stops saving when the server says the attempt is gone.**
+With the heartbeat no longer saving, closure has to be detected on the read path. A `closedErr`
+response now calls `stopSaving()`, and any state other than `running` (closed, submitted, pending
+review, abandoned) also stops saving and redraws. Before, a non-`ok` payload returned early and left
+the exam screen running.
+
+Measured on the local staging copy, counting rows written per request:
+- idle tab, 100 s of exam time: 0 writes (was 3)
+- one answer, then 60 s idle: 1 write (was 3)
+- an answer saved on a second device while this tab is idle: 0 writes here, the answer still appears
+- emergency stop while the tab is idle: the screen closes, 0 writes
+
+Per student exam this moves the cost from roughly 160-210 rows to roughly 40-90, and an open idle tab
+costs nothing.
+
+**3. Media stays in D1 (owner's decision).**
+Moving audio and question images out of D1 into R2 was prepared as a plan only and was not applied.
+The owner decided to leave media where it is, so there is no R2 bucket, no binding and no migration in
+this package. Audio keeps living in `e2_media` / `e2_media_chunks` and is served by `GET /media/<key>`.
+
+**4. Migration 016: an index on the session expiry column.**
+The login path runs `DELETE FROM e2_tokens WHERE expires_at < ?` on every login, which without an index
+scans the whole token table. Measured on the local staging copy with 3,447 tokens: a login read 3,466
+rows; with the index it reads 20. On the live database (1,073 tokens) each login reads about 1,090 rows
+for nothing, and the table grows with every login. `migrations/016_index_tokens_exp.sql` is one
+`CREATE INDEX IF NOT EXISTS idx_tokens_exp ON e2_tokens(expires_at)`, idempotent, no data change.
 
 ## rev 3 changes (same day)
 
@@ -33,6 +78,39 @@ hosting platform as environment bindings (see "Secrets" below).
    when a chunk fails, warning the user if attempts are still open. Verified with six
    live attempts: call 1 closed 5 and reported `remaining: 1`, call 2 closed the last
    one, both reported the same `stoppedAt`.
+
+## rev 6 changes (same day)
+
+Sixth review round: the merge policy had two holes left, and two write paths were still split.
+
+**1. `restore()` now uses `mergeAnswers()` too.**
+On resume it used to keep any non-empty server answer and only fill the gaps from the cache, so an
+offline edit newer than the server copy was replaced by the older one, and the stale answer kept the
+newer timestamp. It now merges the cached copy with the on-screen (server) state through the same
+function, so the newest per-question timestamp wins in both directions, and a local win is marked
+for push.
+
+**2. A deletion is a valid edit.**
+`mergeAnswers()` compared "has a value" against "is empty" and always kept the value, so an answer
+the student had cleared came back on the next sync. It now compares timestamps first: an empty value
+with a newer timestamp wins (the answer stays deleted), a stale deletion loses to a newer answer, and
+only an exact tie falls back to "the side with a value wins" so an empty cache cannot wipe a saved
+answer.
+
+Tested by extracting `mergeAnswers` from the deployed file: restore with OLD SERVER (t=100) and
+NEW OFFLINE (t=200) keeps NEW OFFLINE with t=200 and pushes it; a deletion at t=200 beats an answer
+at t=100 and settles after it is saved; a deletion at t=200 loses to an answer at t=300; an empty
+local value with no timestamp does not wipe a saved answer; server-newer, local-only, server-only,
+blanks and unknown-timestamp cases still pass (13 cases).
+
+**3. The answer timestamps are written inside the submit transaction.**
+`finalizeAttempt()` takes the merged timestamps and writes `answers_ts_json` in the same `UPDATE`
+that closes the attempt (`answers_ts_json=COALESCE(?, answers_ts_json)`), inside the same batch as
+the result and the event. The separate `UPDATE` that ran before the submit is gone.
+
+**4. The resume path checks `closeExpired`.**
+`/student/attempt/start`'s emergency branch returned `attemptDoneJson(res, me)` without looking at
+the result; it now returns `close_failed` when the close failed, like every other close path.
 
 ## rev 5 changes (same day)
 

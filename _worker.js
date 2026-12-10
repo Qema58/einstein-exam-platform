@@ -465,7 +465,7 @@ function pastDeadline(at, graceMs) {
 }
 
 /* إنهاء المحاولة وتسجيل نتيجتها — مسار واحد للتسليم ولانتهاء الوقت */
-async function finalizeAttempt(env, me, at, answers, plays, submittedIso, kind, meta, expectRev) {
+async function finalizeAttempt(env, me, at, answers, plays, submittedIso, kind, meta, expectRev, tsJson) {
   const g = await gradeAttempt(env, at.exam_version_id, answers);
   /* المجموعة والمدرس المثبّتين على المحاولة وقت البدء هما المرجع.
      المحاولات القديمة اللي اتسجلت قبل التثبيت بترجع للحساب القديم. */
@@ -495,9 +495,11 @@ async function finalizeAttempt(env, me, at, answers, plays, submittedIso, kind, 
      مسارات الإغلاق (closeExpired) مستثناة لأنها هي اللي بتقفل وقت الإيقاف. */
   const emGuard = (kind === 'submit')
     ? ` AND NOT EXISTS (SELECT 1 FROM ${P}settings WHERE key='emergency_stop_at' AND value<>'')` : '';
+  /* أوقات الإجابات بتتكتب في نفس الـUPDATE: التسليم وإغلاق المحاولة وأوقاتها
+     كلهم في جملة واحدة جوه نفس المعاملة، مش تحديث منفصل قبلها. */
   const updStmt = env.DB.prepare(`UPDATE ${P}attempts SET state='submitted', submitted_at=?, answers_json=?, plays_json=?, score=?, total=?, pct=?,
-        review_state=? WHERE id=? AND state='active'${revGuard}${emGuard}`);
-  const updBinds = [submittedIso, JSON.stringify(answers), JSON.stringify(plays), g.score, g.total, pct, needsReview ? 'pending' : null, at.id];
+        review_state=?, answers_ts_json=COALESCE(?, answers_ts_json) WHERE id=? AND state='active'${revGuard}${emGuard}`);
+  const updBinds = [submittedIso, JSON.stringify(answers), JSON.stringify(plays), g.score, g.total, pct, needsReview ? 'pending' : null, tsJson || null, at.id];
   if (revGuard) updBinds.push(expectRev);
   const batch = await env.DB.batch([
     updStmt.bind(...updBinds),
@@ -876,6 +878,8 @@ async function examRoutes(env, me, path, method, body, request) {
       }
       if (c.attempt && c.attempt.state === 'active' && await emergencyOn(env)) {
         const res = await closeExpired(env, me, c.attempt, 'emergency_stop');
+        /* الإغلاق ممكن يفشل (تعارض متكرر): بنقولها صريحة بدل ما نرجّع شاشة نتيجة */
+        if (!res || res.failed) return fail('close_failed', 409, { reason: 'emergency_stop' });
         return attemptDoneJson(res, me);
       }
       if (c.attempt && c.attempt.state === 'active') {
@@ -1054,10 +1058,10 @@ async function examRoutes(env, me, path, method, body, request) {
         if (!res || res.failed) return fail('close_failed', 409, { reason: 'time_up' });
         return attemptDoneJson(res, me);
       }
-      /* أوقات الإجابات بتتسجل مع التسليم كمان، عشان أي مزامنة بعد كده تعرف مين الأحدث */
+      /* أوقات الإجابات بتتحسب هنا وبتتكتب جوه نفس معاملة التسليم (finalizeAttempt) */
       const subTs = mergeTs(at.answers_ts_json, b.ats);
-      if (subTs) await run(env, `UPDATE ${P}attempts SET answers_ts_json=? WHERE id=?`, JSON.stringify(subTs), at.id);
-      const res = await finalizeAttempt(env, me, at, b.answers || {}, b.plays || {}, nowIso(), 'submit', null, subRev);
+      const res = await finalizeAttempt(env, me, at, b.answers || {}, b.plays || {}, nowIso(), 'submit', null, subRev,
+        subTs ? JSON.stringify(subTs) : null);
       if (res && res.emergency) return fail('emergency_stop', 409, { submitted: false });
       if (res && res.conflict) return fail('revision_conflict', 409, { revision: res.revision });
       return attemptDoneJson(res, me);

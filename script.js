@@ -44,23 +44,29 @@ function isEmptyAns(v) {
 }
 function mergeAnswers(srv, srvTs, local, localTs) {
   /* دمج إجابات السيرفر مع الشاشة: كل سؤال لوحده، والأحدث وقته هو اللي يكسب.
-     إجابة موجودة في مكان واحد بس بتتحفظ، وإجابة محلية أحدث من السيرفر بتتعلّم
-     للرفع (push) بدل ما تتكتب فوقها نسخة أقدم. */
+     الحذف تعديل صالح: قيمة فاضية بتوقيت أحدث بتكسب زي أي إجابة، فالإجابة اللي
+     الطالب مسحها مابتترجعش في المزامنة. التعادل (نفس الوقت أو مفيش وقت للاتنين)
+     بيتحل لصالح اللي فيه إجابة، ولو الاتنين فيهم إجابة الشاشة تكسب وتترفع. */
   const a = {}, t = {};
   let push = false;
   const keys = {};
-  [srv || {}, local || {}].forEach(o => Object.keys(o).forEach(k => { keys[k] = 1; }));
+  [srv || {}, local || {}, srvTs || {}, localTs || {}].forEach(o => Object.keys(o).forEach(k => { keys[k] = 1; }));
   Object.keys(keys).forEach(k => {
     const sv = (srv || {})[k], lv = (local || {})[k];
     const st = +((srvTs || {})[k]) || 0, lt = +((localTs || {})[k]) || 0;
     const sEmpty = isEmptyAns(sv), lEmpty = isEmptyAns(lv);
-    if (sEmpty && lEmpty) { a[k] = sEmpty ? sv : lv; t[k] = Math.max(st, lt) || 0; return; }
-    if (lEmpty) { a[k] = sv; t[k] = st; return; }
-    if (sEmpty) { a[k] = lv; t[k] = lt; push = true; return; }
-    /* لو مفيش وقت لأي من النسختين (كاش قديم قبل تسجيل الأوقات) بنمشي على
-       إجابة الشاشة ونرفعها: الأحدث معروف، وده الاتجاه الآمن لشغل الطالب. */
-    if (lt > st || (lt === 0 && st === 0)) { a[k] = lv; t[k] = lt || Date.now(); push = true; }
-    else { a[k] = sv; t[k] = st; }
+    let takeLocal;
+    if (lt > st) takeLocal = true;
+    else if (st > lt) takeLocal = false;
+    else takeLocal = (!lEmpty || sEmpty);
+    const val = takeLocal ? lv : sv;
+    a[k] = (val === undefined || val === null) ? '' : val;
+    t[k] = takeLocal ? (lt || st || 0) : (st || lt || 0);
+    if (takeLocal) {
+      const lvN = lEmpty ? '' : JSON.stringify(lv);
+      const svN = sEmpty ? '' : JSON.stringify(sv);
+      if (lvN !== svN) push = true;
+    }
   });
   return { answers: a, ts: t, push: push };
 }
@@ -613,8 +619,10 @@ function pushSave() {
    بدل ما نبعت نسختنا المحلية القديمة ونكتب فوق أحدث نسخة. */
 async function resyncFromServer() {
   const st = await api("/student/exam" + exq());
-  if (!st || !st.ok) return false;
-  if (st.state !== "running" || !st.attempt) { if (closedErr(st)) stopSaving(); return false; }
+  if (!st) return false;
+  if (!st.ok) { if (closedErr(st)) stopSaving(); return false; }
+  /* المحاولة مش شغالة (اتقفلت/اتسلّمت/انتهى وقتها): بنبطّل الحفظ ونعرض الحالة */
+  if (st.state !== "running" || !st.attempt) { stopSaving(); return false; }
   if (typeof st.attempt.revision === "number") SAVE_REV = st.attempt.revision;
   const srv = st.attempt.answers || {};
   /* مفيش «السيرفر دايمًا يكسب» ولا «الشاشة دايمًا تكسب»: كل سؤال بيقارن بوقته،
@@ -672,24 +680,36 @@ function save() {
   if (!live() || done) return;
   clearTimeout(autoT);
   saveTag("saving");
-  autoT = setTimeout(() => { pushSave(); }, 1500);
+  autoT = setTimeout(() => { autoT = null; pushSave(); }, 1500);
 }
-setInterval(() => { pushSave(); }, 30000);
+/* النبضة كل 30 ثانية: مابتكتبش على السيرفر لو مفيش تعديل جديد.
+   فيه تعديل مستني؟ بنحفظه. مفيش؟ بنسأل السيرفر قراءة بس (0 كتابة) عشان نعرف
+   الامتحان اتقفل ولا لسه، وناخد إجابات الأجهزة التانية. */
+let HB_BUSY = false;
+function heartbeat() {
+  if (!ATTEMPT_TAG || !live() || done) return;
+  if (autoT) return;
+  if (SAVE_DIRTY || SAVE_BUSY) { pushSave(); return; }
+  if (HB_BUSY) return;
+  HB_BUSY = true;
+  const fin = () => { HB_BUSY = false; };
+  try { resyncFromServer().then(fin, fin); } catch (x) { fin(); }
+}
+setInterval(heartbeat, 30000);
 function restore() {
   try {
     const raw = localStorage.getItem(ansKey());
     if (!raw) return;
     const d = JSON.parse(raw);
     if (!d || !d.a) return;
-    /* الاستئناف بيمشي على نسخة السيرفر: الكاش المحلي بيكمّل الأسئلة اللي السيرفر
-       مفيهوش إجابة ليها بس. نسخة قديمة على الجهاز مابتكتبش فوق أحدث نسخة محفوظة. */
-    Object.keys(d.a).forEach(k => {
-      const srv = ANSWERS[k];
-      const empty = srv === undefined || srv === null || srv === ''
-        || (Array.isArray(srv) && srv.every(x => x === null || x === undefined || String(x).trim() === ''));
-      if (empty) ANSWERS[k] = d.a[k];
-    });
-    Object.keys(d.t || {}).forEach(k => { ANS_TS[k] = Math.max(ANS_TS[k] || 0, +d.t[k] || 0); });
+    /* الاستئناف بيستخدم نفس دالة الدمج: الأحدث لكل سؤال هو اللي يكسب، سواء كان
+       إجابة أو حذف. مفيش «السيرفر دايمًا» ولا «المحلي دايمًا»، والإجابة القديمة
+       مابتاخدش توقيت جديد. */
+    const mg = mergeAnswers(ANSWERS, ANS_TS, d.a, d.t || {});
+    Object.keys(ANSWERS).forEach(k => { delete ANSWERS[k]; });
+    Object.assign(ANSWERS, mg.answers);
+    ANS_TS = mg.ts;
+    if (mg.push) SAVE_DIRTY = true;
     Object.keys(d.p || {}).forEach(k => { PLAY_COUNT[k] = Math.max(PLAY_COUNT[k] || 0, d.p[k] || 0); });
     /* إعادة الرسم بالقيم المحفوظة */
     Object.keys(ANSWERS).forEach(id => {
