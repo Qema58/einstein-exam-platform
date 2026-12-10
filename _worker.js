@@ -1873,9 +1873,15 @@ function resultPayload(r, code, opts) {
       if (at.retake_allowed && +at.retake_version_id === +wantVer) return json({ ok: true, allowed: true, already: true, attempt_no: cur, next_attempt_no: cur + 1, version_id: wantVer, version: ver.version });
       /* نفس فكرة النشر: الفحص جوه جملة الكتابة، فمستحيل تتفتح إعادة على نسخة
          الإجابات بتاعتها اتنشرت في نفس اللحظة. */
+      /* الفحص بيبص على كل نتائج الطالب في الامتحان على النسخة اللي الإعادة هتمشي
+         عليها، مش على نتيجة المحاولة الأخيرة بس: الطالب ممكن يكون شاف إجابات
+         النسخة دي في محاولة أقدم، والإعادة الجديدة على نفس النسخة تبقى غش. */
       const grantUpd = await run(env, `UPDATE ${P}attempts SET retake_allowed=1, retake_allowed_by=?, retake_allowed_at=?, retake_version_id=?
         WHERE id=? AND NOT EXISTS (SELECT 1 FROM ${P}results r
-          WHERE r.attempt_id=${P}attempts.id AND r.review_released=1 AND r.exam_version_id=?)`,
+          WHERE r.student_id=${P}attempts.student_id
+            AND r.exam_id=${P}attempts.exam_id
+            AND r.exam_version_id=?
+            AND r.review_released=1)`,
         me.id, nowIso(), wantVer, at.id, wantVer);
       if (!grantUpd || !grantUpd.meta || !grantUpd.meta.changes) {
         return fail('answers_released', 409, { detail: 'الطالب شاف الإجابات الصح للنسخة دي — اختار نسخة تانية للإعادة' });

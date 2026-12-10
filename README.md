@@ -1,4 +1,4 @@
-# Einstein Academy exam platform — code review package (rev 9)
+# Einstein Academy exam platform — code review package (rev 10)
 
 Single-academy exam platform (Arabic UI, German exam content) used by one academy:
 students take exams, teachers create groups / open exams / grade, the owner manages
@@ -6,6 +6,31 @@ teachers, levels and exams.
 
 No secrets are included. The only secret material the code needs is supplied by the
 hosting platform as environment bindings (see "Secrets" below).
+
+## rev 10 changes (same day)
+
+One fix, from the rev 9 review.
+
+**A retake grant now checks every result the student has on that exam version, not just the latest.**
+The grant's guard read `results.attempt_id = attempts.id`, so it only saw the result of the attempt
+being granted. Scenario that slipped through: the student sits version A, the teacher releases the
+answers of version A, the student retakes on version B, and a new retake is granted on version A. The
+guard looked at the version-B result (not released) and allowed a retake on a version whose answers the
+student had already seen. The guard now matches on `student_id`, `exam_id` and `exam_version_id`:
+
+    WHERE id=? AND NOT EXISTS (SELECT 1 FROM results r
+      WHERE r.student_id=attempts.student_id
+        AND r.exam_id=attempts.exam_id
+        AND r.exam_version_id=?          -- the version the retake will run on
+        AND r.review_released=1)
+
+Tested on the local staging copy with exam 189 (two versions, 231 and 226):
+- sit 231, release its answers, grant a retake on 226 → 200 (nothing released on 226)
+- sit the retake on 226, then grant a retake on 231 → 409 `answers_released` (fixed; the same script
+  against the rev 9 condition returns 200, which reproduces the reviewer's finding)
+- grant another retake on 226 → 200 (still allowed)
+The four release/grant cases from rev 9 still pass 4/4, and the 10-round concurrency test still ends
+with 0 rounds where both the release and the grant applied.
 
 ## rev 9 changes (same day)
 
