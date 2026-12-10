@@ -1794,6 +1794,24 @@ function resultPayload(r, code, opts) {
       const canSee = me.role === 'owner' || (ex && (ex.created_by === me.id || ex.shared_all === 1));
       if (!canSee) return fail('forbidden', 403, { detail: 'الامتحان ده مش بتاعك' });
       if (+r.review_released === 1) return json({ ok: true, released: true, already: true });
+      /* الحماية لازم تبقى في الاتجاهين: مسار منح الإعادة بيرفض لو الإجابات منشورة،
+         وهنا بنرفض لو فيه إعادة ممنوحة على نفس النسخة أو محاولة شغالة عليها.
+         من غير كده الطالب بياخد مفاتيح الإجابات ويمتحن نفس النسخة تاني. */
+      /* الإعادة بتتفتح على نفس صف المحاولة اللي طلعت منه النتيجة، فمابنستبعدوش:
+         بنبص على أي محاولة للطالب في نفس الامتحان، وبنرفض لو فيه إعادة ممنوحة
+         على نفس النسخة، أو محاولة شغالة على نفس النسخة. */
+      const clash = await one(env, `SELECT id, state, retake_allowed, attempt_no FROM ${P}attempts
+        WHERE student_id=? AND exam_id=?
+          AND ( (retake_allowed=1 AND retake_version_id=?)
+                OR (state='active' AND exam_version_id=?) )
+        ORDER BY id DESC LIMIT 1`,
+        r.student_id, r.exam_id, r.exam_version_id, r.exam_version_id);
+      if (clash) return fail('retake_granted', 409, {
+        detail: clash.retake_allowed
+          ? 'فيه إعادة ممنوحة على نفس النسخة — الإجابات هتبان للطالب قبل ما يمتحنها تاني'
+          : 'فيه محاولة شغالة على نفس النسخة — الإجابات مش هتتفتح وهي شغالة',
+        attempt_no: clash.attempt_no
+      });
       await run(env, `UPDATE ${P}results SET review_released=1 WHERE id=?`, rid);
       await audit(env, me, 'teacher.release', 'result:' + rid, { student: r.student_id, exam: r.exam_id }, request);
       return json({ ok: true, released: true });

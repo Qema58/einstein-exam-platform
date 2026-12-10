@@ -1,4 +1,4 @@
-# Einstein Academy exam platform — code review package (rev 7)
+# Einstein Academy exam platform — code review package (rev 8)
 
 Single-academy exam platform (Arabic UI, German exam content) used by one academy:
 students take exams, teachers create groups / open exams / grade, the owner manages
@@ -6,6 +6,44 @@ teachers, levels and exams.
 
 No secrets are included. The only secret material the code needs is supplied by the
 hosting platform as environment bindings (see "Secrets" below).
+
+## rev 8 changes (same day)
+
+Two review findings closed before the night deploy.
+
+**1. A late sync response could move the answer revision backwards.**
+`resyncFromServer()` assigned the revision it read straight into `SAVE_REV`. A sync request issued
+before an autosave, whose response arrived after it, therefore set `SAVE_REV` back to the older value,
+and the next autosave went out with a stale revision and bounced with `revision_conflict`. Fixes:
+- every sync takes a sequence number (`RESYNC_SEQ`); a response whose number is not the newest is
+  dropped before it can touch state or merge answers;
+- `SAVE_REV` only moves forward: `Math.max(SAVE_REV, serverRevision)` on both the sync path and the
+  save path.
+
+Tested by extracting `resyncFromServer` from the shipped file into a Node harness with a mocked
+`api()`: a stale response that arrives after a newer save keeps the revision (3, not 1); two syncs
+answered out of order apply the newer one and ignore the older (answers and revision both untouched);
+a normal sync still applies; a newer local edit still wins over an older server answer and is queued
+for push; a closed attempt still stops saving. 6/6 pass.
+
+**2. Releasing answers is now checked against a granted retake (both directions).**
+The retake route refused to grant a retake on a version whose answers were already released, but the
+release route did not look at retakes at all, so a teacher could grant a retake first and release the
+answers second: the student then sat the same version knowing the keys. `/results/:id/release` now
+refuses with `retake_granted` (409) when, for that student and exam, any attempt has
+`retake_allowed=1 AND retake_version_id = this result's version`, or has an `active` attempt on that
+same version. The retake lives on the attempt row that produced the result, so the check looks at all
+of the student's attempts for the exam rather than excluding the result's own attempt. A retake granted
+on a different version does not block the release.
+
+Tested on the local staging copy: (a) retake granted on the same version then release → 409, cancel the
+retake → release 200; (b) retake granted on another version → release 200; (c) release then grant on
+the same version → 409 `answers_released` (unchanged); (d) student actually sitting the retake on the
+same version → release 409. 4/4 pass.
+
+Re-measured after both changes: idle tab 100 s = 0 writes, one answer + 60 s idle = 1 write, answer
+saved on a second device while idle = 0 writes and the answer appears, emergency stop while idle =
+screen closes with 0 writes.
 
 ## rev 7 changes (same day)
 

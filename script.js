@@ -617,13 +617,20 @@ function pushSave() {
 }
 /* مزامنة حقيقية مع السيرفر: بنجيب حالته ورقم نسخته وندمج إجابات السيرفر مع الشاشة،
    بدل ما نبعت نسختنا المحلية القديمة ونكتب فوق أحدث نسخة. */
+/* كل مزامنة بتاخد رقم، والرد اللي مش بتاع آخر مزامنة بيترمي.
+   السبب: لو مزامنة قديمة اتأخرت ووصلت بعد حفظ أحدث، كانت بترجّع رقم النسخة لورا
+   والحفظ اللي بعدها كان بيتبعت بنسخة قديمة ويتضرب بـ revision_conflict. */
+let RESYNC_SEQ = 0;
 async function resyncFromServer() {
+  const seq = ++RESYNC_SEQ;
   const st = await api("/student/exam" + exq());
+  if (seq !== RESYNC_SEQ) return false;
   if (!st) return false;
   if (!st.ok) { if (closedErr(st)) stopSaving(); return false; }
   /* المحاولة مش شغالة (اتقفلت/اتسلّمت/انتهى وقتها): بنبطّل الحفظ ونعرض الحالة */
   if (st.state !== "running" || !st.attempt) { stopSaving(); return false; }
-  if (typeof st.attempt.revision === "number") SAVE_REV = st.attempt.revision;
+  /* رقم النسخة مابيرجعش لورا أبدًا: بناخد الأكبر من اللي عندنا واللي جاي من السيرفر */
+  if (typeof st.attempt.revision === "number") SAVE_REV = Math.max(SAVE_REV, +st.attempt.revision || 0);
   const srv = st.attempt.answers || {};
   /* مفيش «السيرفر دايمًا يكسب» ولا «الشاشة دايمًا تكسب»: كل سؤال بيقارن بوقته،
      والأحدث هو اللي بيتحفظ. لو المحلي أحدث من المحفوظ على السيرفر بنعلّمه للرفع. */
@@ -646,7 +653,7 @@ async function flushSave() {
     saveTag("saving");
     const r = await api("/student/attempt/autosave", exb({ answers: buildAnswers(), plays: PLAY_COUNT, revision: SAVE_REV, ats: ANS_TS }));
     if (r && r.ok) {
-      if (typeof r.revision === "number") SAVE_REV = r.revision;
+      if (typeof r.revision === "number") SAVE_REV = Math.max(SAVE_REV, +r.revision || 0);
       onSave(r);
     } else if (r && r.error === "revision_conflict") {
       /* مش بنبعت نسختنا تاني على طول: بنعمل مزامنة مع السيرفر الأول */
