@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#C62828">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="اينشتاين">
+<meta name="description" content="Einstufungstest A1.1 — أكاديمية اينشتاين">
+<title>أكاديمية اينشتاين | منصة الامتحانات</title>
+<link rel="apple-touch-icon" href="assets/logo.png">
+<link rel="icon" href="assets/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css?v=20">
+</head>
+<body>
+
+<header>
+  <div class="bar">
+    <div class="logo"><img src="assets/logo.png" alt="Einstein Academy"></div>
+    <div class="brand">
+      <b>أكاديمية اينشتاين</b>
+      <span>Einstein Academy · منصة الاختبارات الإلكترونية</span>
+    </div>
+    <div class="pill" id="pill"></div>
+  </div>
+</header>
+
+<main>
+
+  <!-- ============ 1) شاشة البداية ============ -->
+  <section class="card" id="login">
+    <h1>تسجيل الدخول</h1>
+    <p class="sub">ادخل باسم المستخدم وكلمة السر. المدرس والمالك بيدخلوا للوحة التحكم، والطالب بيدخل لامتحانه.</p>
+
+    <label class="f" for="user">اسم المستخدم</label>
+    <input id="user" class="t" type="text" placeholder="s1-001" dir="ltr" style="text-align:right" autocomplete="username" autocapitalize="none" spellcheck="false">
+
+    <label class="f" for="pass">كلمة السر</label>
+    <input id="pass" class="t" type="password" placeholder="••••••••" dir="ltr" style="text-align:right" autocomplete="current-password">
+    <button class="linklike small" id="passEye" type="button">إظهار كلمة السر</button>
+
+    <div id="preExamHints" class="hide">
+<div class="hint">الاختيار من متعدد وملء الفراغ بيتصححوا تلقائيًا. جزء الكتابة (Schreiben) بيتصحح من المدرس.</div>
+    <div class="hint danger"><b>⚠️ تنبيه قبل البدء:</b> بنسجّل أحداث النسخ والخروج من صفحة الامتحان اللي المتصفح يقدر يرصدها. ولو سيبت صفحة الامتحان أكتر من 5 دقايق، بيتسلّم تلقائيًا بالإجابات اللي اتحفظت لحد وقتها.</div>
+    </div>
+
+    <button class="b" id="startBtn" type="button">دخول</button>
+    <div class="err" id="err"></div>
+    <button class="linklike" id="forgotBtn" type="button">نسيت كلمة السر؟</button>
+    <button class="linklike hide" id="stuOut" type="button">تسجيل خروج</button>
+  </section>
+
+  <!-- ============ 1ب) استرجاع كلمة سر المالك ============ -->
+  <section class="card hide" id="recover">
+    <h1>استرجاع كلمة السر</h1>
+    <p class="sub">للمالك بس: اسم المستخدم، وكود الاسترجاع اللي انت محدّده، وكلمة سر جديدة.</p>
+
+    <label class="f" for="rcUser">اسم المستخدم</label>
+    <input id="rcUser" class="t" type="text" dir="ltr" style="text-align:right" autocomplete="username" autocapitalize="none" spellcheck="false">
+
+    <label class="f" for="rcCode">كود الاسترجاع</label>
+    <input id="rcCode" class="t" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="٤ أرقام" autocomplete="off" dir="ltr" style="text-align:center;letter-spacing:6px">
+
+    <label class="f" for="rcNew">كلمة السر الجديدة</label>
+    <input id="rcNew" class="t" type="password" autocomplete="new-password" placeholder="٨ حروف على الأقل">
+
+    <label class="f" for="rcNew2">تأكيد كلمة السر الجديدة</label>
+    <input id="rcNew2" class="t" type="password" autocomplete="new-password" placeholder="••••••••">
+
+    <button class="b" id="rcSave" type="button">تعيين كلمة السر</button>
+    <button class="b ghost" id="rcBack" type="button">رجوع لتسجيل الدخول</button>
+    <div class="err" id="rcMsg"></div>
+  </section>
+
+  <!-- ============ 2) الامتحان ============ -->
+  <section class="hide" id="exam">
+    <div class="card sticky">
+      <div class="pt"><span id="who"></span><span id="cnt" dir="ltr">0 / 0</span></div>
+      <div class="prog"><i id="bar"></i></div>
+      <div class="tline"><span class="tm" id="timer"></span></div>
+      <div class="saveline"><span class="sv" id="saveTag"></span></div>
+      <div class="sectnav" id="sectnav"></div>
+    </div>
+
+    <div id="qs"></div>
+
+    <button class="b" id="subBtn" type="button">مراجعة وتسليم الإجابات</button>
+    <div class="err" id="err2"></div>
+  </section>
+
+  <!-- ============ 3) المراجعة قبل التسليم ============ -->
+  <section class="hide" id="review">
+    <div class="card">
+      <h1>مراجعة قبل التسليم</h1>
+      <p class="sub">راجع كل قسم. تقدر ترجع لأي سؤال وتعدّل إجابتك قبل التسليم.</p>
+      <div class="tline"><span class="tm" id="timerR"></span></div>
+      <div id="rvList"></div>
+      <div class="note hide" id="rvWarn"></div>
+      <button class="b" id="backBtn" type="button">رجوع للأسئلة</button>
+      <button class="b ghost" id="confirmBtn" type="button">تسليم الإجابات</button>
+      <div class="err" id="err3"></div>
+    </div>
+  </section>
+
+  <!-- ============ 4) النتيجة ============ -->
+  <section class="hide" id="picker">
+    <div class="card">
+      <h1>امتحاناتك</h1>
+      <p class="sub">أهلاً <span id="pickName"></span> — عندك أكتر من امتحان متاح. اختار اللي عايز تبدأه.</p>
+      <div id="pickerList" class="picklist"></div>
+    </div>
+  </section>
+
+  <section class="hide" id="res">
+    <div class="card score">
+      <div class="ring" id="ring"><div><span id="sc">0%</span><small id="scOf" dir="ltr">0 / 74</small></div></div>
+      <div id="lv"></div>
+      <p class="sub" id="nm"></p>
+      <div class="breakdown" id="bd"></div>
+      <div class="pdfrow"><button class="b" id="pdfBtn" type="button">تحميل النتيجة PDF</button>
+        <span class="pdfmsg" id="pdfMsg"></span></div>
+    </div>
+    <div id="pdfStage" aria-hidden="true"></div>
+    <div class="card">
+      <h1>مراجعة الإجابات</h1>
+      <p class="sub" id="revSub">إجابتك الصحيحة بالأخضر والغلط بالأحمر.</p>
+      <div id="rev"></div>
+    </div>
+  </section>
+
+  <div class="foot">أكاديمية اينشتاين · الدخول بحساب الطالب · تسجيل النتيجة عند المدرس</div>
+</main>
+
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="report.js?v=3"></script>
+<script src="script.js?v=54"></script>
+</body>
+</html>

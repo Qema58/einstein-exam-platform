@@ -1,0 +1,211 @@
+# Einstein Academy exam platform — code review package (rev 2)
+
+Single-academy exam platform (Arabic UI, German exam content) used by one academy:
+students take exams, teachers create groups / open exams / grade, the owner manages
+teachers, levels and exams.
+
+No secrets are included. The only secret material the code needs is supplied by the
+hosting platform as environment bindings (see "Secrets" below).
+
+## What changed since the first package (10 Dec, rev 2)
+
+1. **No questions before the attempt starts.** `GET /student/exam` used to return the
+   whole exam (every section and question) while the state was `available`. It now
+   returns exam metadata and counts only (`examMeta()`): title, duration, total points,
+   number of sections / audio sections / written items. Questions arrive with
+   `POST /student/attempt/start`, which creates the attempt first.
+2. **No answer keys in any student response before release.** The `submitted` branch of
+   `/student/exam` called `resultPayload()` without the `withKeys` option, whose default
+   is to include the key (`exp`). It now passes `{ withKeys: releasedOf(result) }`, the
+   same rule the other result routes already used. `stripKeys()` removes `exp`,
+   `exp_text` and `expected`.
+3. **Atomic autosave and submit.** Autosave without a `revision` is rejected
+   (`409 revision_required`); a stale revision is rejected (`409 revision_conflict`).
+   Submit now passes its revision into `finalizeAttempt()` and the revision is part of
+   the same conditional `UPDATE` that closes the attempt, so a submit can never be
+   graded on answers older than the ones it was based on. A conflict returns
+   `409 revision_conflict` with the current revision and the client retries.
+4. **Complete schema.** `migrations/013_schema_complete.sql` adds the 17 columns the
+   worker uses that only ever existed on the live database (`e2_attempts`: group_id,
+   teacher_id, attempt_no, retake_of, opened_by, opened_at, retake_allowed,
+   retake_allowed_by, retake_allowed_at, answer_revision, retake_version_id;
+   `e2_exams`: created_by, shared_all; `e2_questions`: code; `e2_results`:
+   review_released; `e2_sections`: code, audio_json) plus the
+   `e2_attempts_student_exam` index. Applying 001…013 to an empty database now
+   produces every table, column and index the live database has (verified: 26 `e2_`
+   tables, 0 column diffs, 0 missing indexes).
+5. **Emergency stop in bounded chunks.** `/owner/emergency-stop` used to close every
+   active attempt in one request (several statements per attempt). It now closes at
+   most `EMERGENCY_CHUNK = 20` attempts per call and returns `remaining`; the admin
+   screen calls it repeatedly until `remaining` is 0.
+6. Smaller fixes from the QA sweep: teacher group creation returned 500 (the legacy
+   `levels` placeholder row was missing); after login a student with several exams
+   landed on the first one while a running attempt stayed hidden (the picker now shows,
+   and the server defaults to a running attempt); submit crashed with
+   "Assignment to constant variable" when the server returned `revision_conflict`.
+
+## Stack
+
+- **Cloudflare Pages** hosts the static front end and serves it from `site/`.
+- **Cloudflare Pages Functions** runs the whole API: one file, `worker/_worker.js`
+  (copied to `site/_worker.js` at deploy time). No framework, no build step, plain
+  `fetch(request, env)` with a hand-rolled router.
+- **Cloudflare D1** (SQLite) is the only data store: `env.DB`.
+- No server, no container, no ORM. All SQL is parameterised.
+- Front end is plain HTML/CSS/JS (no framework, no bundler). `vendor/` holds
+  html2canvas and jsPDF, used only for the "download result as PDF" button.
+
+## Files
+
+| File | Role |
+| --- | --- |
+| `index.html` + `script.js` + `style.css` | Student app: login, exam picker, exam runner, result screen |
+| `admin.html` + `admin.js` + `admin.css` | Staff app: owner + teacher dashboards (groups, students, assignments, results, reviews, teachers, levels) |
+| `builder.js` | Exam builder/editor (sections, questions, options, answer keys, media, versions) |
+| `report.js` | Result report / PDF export view |
+| `worker/_worker.js` | The entire backend: auth, sessions, student exam flow, grading, builder API, reports, media |
+| `migrations/*.sql` | D1 schema, applied in numeric order |
+| `migrations/restore_sync.py` | Brings a restored (older) backup up to the current schema |
+| `vendor/*.min.js` | html2canvas, jsPDF |
+
+## Data model (see `migrations/`)
+
+Content is versioned so a published exam never changes under a running attempt:
+
+- `levels` — coarse levels (A1, A2, B1, B2 …). `group_levels` — the level a group belongs to.
+- `exams` — one row per exam (`code`, `title_de`, `title_ar`, `level_id`, `status`
+  draft/published, `current_version`, `created_by`, `shared_all`).
+- `exam_versions` — one row per version (`version`, `duration_min`, `total_points`,
+  `published_at`). Editing a published exam creates a new version.
+- `sections` — ordered sections inside a version (`position`, `code`, `title_de`,
+  `title_ar`, `intro`, `audio_json`).
+- `questions` — ordered items inside a section (`code`, `type`, `points`, `prompt_json`).
+  `type` is constrained to `mc`, `blanks`, `text`, `example`. Non-scored layout blocks
+  (passages, tables, media) ride on `example` with hints in `prompt_json`.
+- `options` — choices for `mc` items. `question_keys` — the answer key, one row per
+  scored question (`key_json`: indexes for `mc`, accepted strings for `blanks`). Keys
+  never leave the server unless the result has been released for review.
+- `students`, `teachers` — accounts. `pass_sha` is PBKDF2-SHA256 (100 000 iterations);
+  `pass_show` is the same password sealed with `PW_SEAL_KEY` so a teacher can re-read it.
+- `groups`, `memberships`, `group_exams` (which exam is open for which group),
+  `sessions`, `assignments` (per-student window: opens_at, latest_start, duration, closed_at).
+- `attempts` — one row per attempt: `exam_version_id` pinned at start, `state`
+  (active/submitted/expired/stopped), `answers_json`, `plays_json`, `deadline_at`,
+  `answer_revision` (optimistic concurrency), `attempt_no`, `retake_*`.
+- `attempt_events` — audit trail per attempt (start, audio play, visibility, copy/paste,
+  submit, auto-close).
+- `results` — graded outcome: `score`, `auto_score`, `total`, `detail_json`,
+  `manual_json`, `pending_review`, `review_released`.
+- `media` — uploaded audio/images, served through `/api/v2/media/<id>`.
+- `audit_log` — every staff mutation.
+- Legacy `a11_*` / `a11s_*` tables belong to the previous platform and are untouched.
+
+## Auth and sessions
+
+- Passwords: PBKDF2-SHA256, 100 000 iterations, 16-byte salt, stored as
+  `pbkdf2$100000$<salt hex>$<hash hex>`.
+- Login returns an opaque random token; only its SHA-256 hash is stored (`tokens`), with
+  an expiry. Clients send `Authorization: Bearer <token>`.
+- Roles: `owner`, `teacher`, `student`. Every staff route re-checks the role and, for
+  teachers, that the student/group/exam belongs to them. Students are blocked from
+  `/exams*` and from every `/owner/*` and `/teacher/*` route.
+- Brute force: failed logins are counted per username (8 failures → 10 min, 16 → 1 h);
+  unknown user and wrong password both return `bad_credentials`.
+
+## Exam flow (student)
+
+1. `GET /student/exams` lists what the student may open, with each exam's state.
+2. `GET /student/exam` returns the state. For `available` it returns metadata only —
+   no sections, no questions.
+3. `POST /student/attempt/start` creates (or resumes) the single active attempt, pins the
+   version, sets `deadline_at`, closes any other active attempt, and returns the exam with
+   all answer keys stripped.
+4. `POST /student/attempt/autosave` requires a `revision`; a stale one gets 409. It also
+   refuses once the attempt is no longer active or the deadline passed.
+5. `POST /student/attempt/submit` grades on the server (`finalizeAttempt`): `mc` against
+   `question_keys`, `blanks` normalised, `text` left for the teacher. If any written item
+   exists the result is `pending_review` and no score is returned until the teacher grades
+   and releases it. Submitting an already-submitted attempt is idempotent (returns the
+   existing result). A submit whose revision no longer matches returns 409 and the client
+   retries with the current revision.
+6. Deadlines, emergency stop and starting another exam all close the attempt with the
+   answers saved so far.
+
+## Grading and review
+
+- All grading is server-side; the student payload never contains `key_json`.
+- `GET /reviews/<result_id>` shows the written items; `POST /reviews/<result_id>` takes
+  `marks[]` (`code`, `ok`, `points`). Missing marks, non-numeric or out-of-range points,
+  and "wrong but with points" are rejected.
+- `POST /results/<id>/release` sets `review_released`; only then does the student see the
+  score and the per-question breakdown (with the keys).
+
+## Staff side
+
+- Owner: teachers CRUD + reset + delete, levels, groups, students, overview counters,
+  emergency stop/resume (chunked).
+- Teacher: own groups only. Create a group, add students (server generates username and a
+  random password shown to the teacher), open/close an exam for a group, per-student
+  assignments, results, reviews, CSV export.
+- Exam builder: create exam → new version → sections → questions → options → keys →
+  media → publish. Publishing validates everything at once (empty exam, key outside the
+  options, empty options, blank-count mismatch, duplicate codes, written question with an
+  automatic key, zero total, bad duration).
+
+## Routes (summary)
+
+`/api/v2` prefix:
+
+- Public: `/health`, `/public/info`, `/setup/status`, `/auth/login`, `/auth/logout`,
+  `/auth/recover`, `/media/<key>` (unguessable key, needed so `<audio>` can stream)
+- Student: `/student/exams`, `/student/exam`, `/student/attempt/start|event|autosave|submit`,
+  `/student/result`
+- Staff: `/exams`, `/exams/<id>`, `/exams/<id>/versions`, `/exams/<id>/share`,
+  `/exams/<id>/publish`, `/media` (upload), `/retake`
+- Teacher: `/teacher/overview`, `/teacher/toggle`, `/teacher/groups`,
+  `/teacher/groups/<id>/students|exams|sessions`, `/teacher/students/<id>/assignments`,
+  `/teacher/students/<id>/(reset|active)`, `/teacher/assignments/<id>/(close|reopen)`,
+  `/teacher/sessions/<id>/(close|reopen)`
+- Owner: `/owner/overview`, `/owner/teachers`, `/owner/teachers/<id>/(reset|active|delete)`,
+  `/owner/master`, `/owner/emergency-stop|resume`, `/owner/groups`, `/owner/students`,
+  `/owner/levels`, `/owner/recover`, `/owner/me`
+- Reports: `/reports/filters`, `/reports/summary`, `/reports/result/<id>`,
+  `/reports/export.csv`, `/reviews/<id>`, `/results/<id>/release`
+
+## Hosting, deploy and restore
+
+- Cloudflare Pages project, D1 database bound as `DB`, static assets as `ASSETS`.
+- Deploy: copy `worker/_worker.js` to `site/_worker.js`, then
+  `wrangler pages deploy site --project-name <project> --branch main`.
+- New database: `wrangler d1 execute <db> --remote --file migrations/<n>.sql` for
+  001…013 in order.
+- Restore a backup:
+  1. `wrangler d1 execute <db> --remote --file <backup>.sql` (a D1 export dump).
+  2. `python3 migrations/restore_sync.py <db>` — adds any column the dump is missing.
+     Additive only, safe to run twice.
+  3. Check: `SELECT count(*) FROM e2_students/teachers/exams/results` matches the dump.
+
+  Verified on a real backup (`einstein-d1-20261210-040025.sql` from Drive, 290 KB):
+  restored into an empty SQLite file, `restore_sync.py` added 12 columns, then owner
+  login (correct password accepted, wrong one rejected), the student's open exam, the
+  full exam payload (7 sections / 55 items), an attempt graded from the keys (35/75), the
+  teacher result list and the CSV rows all worked on the restored copy.
+
+## Secrets
+
+Nothing sensitive is in this package. The runtime needs:
+
+- `PW_SEAL_KEY` — Cloudflare secret used to encrypt the readable copy of account
+  passwords (`pass_show`). Rotating it makes existing stored passwords unreadable.
+- The Cloudflare API token used for deploys lives outside the code (CI/vault).
+
+## Known gaps
+
+- Written answers (`type = 'text'`) need a teacher; they are never auto-scored.
+- No exam delete: exams are created, versioned and published; retiring one means closing
+  it for every group (product decision).
+- The audio play counter is informational (no limit on replays) — product decision.
+- The student token lives in `localStorage`; if it is cleared the student logs in again
+  and the attempt resumes from the server-side autosave.
+- Login throttling is per username, not per IP.
+- `/media/<key>` is public by unguessable key (required for audio streaming).

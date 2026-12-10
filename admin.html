@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#C62828">
+<meta name="robots" content="noindex,nofollow">
+<title>أكاديمية اينشتاين | منصة الامتحانات</title>
+<link rel="icon" href="assets/logo.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="admin.css?v=32">
+</head>
+<body class="adm">
+
+<header>
+  <div class="bar">
+    <div class="logo"><img src="assets/logo.png" alt="Einstein Academy"></div>
+    <div class="brand">
+      <b>أكاديمية اينشتاين</b>
+      <span>لوحة التحكم</span>
+    </div>
+    <div class="pill" id="pill">دخول</div>
+  </div>
+</header>
+
+<main>
+
+  <section class="card hide" id="setup">
+    <h1>إنشاء حساب المالك</h1>
+    <p class="sub">دي أول مرة تفتح المنصة. اعمل حساب المالك (صاحب الأكاديمية) مرة واحدة، وبعده تقدر تضيف المدرسين من جوّه.</p>
+    <label class="f" for="sName">الاسم</label>
+    <input id="sName" class="t" type="text" placeholder="اسم صاحب الأكاديمية">
+    <label class="f" for="sUser">اسم المستخدم</label>
+    <input id="sUser" class="t" type="text" dir="ltr" style="text-align:right" placeholder="owner" autocomplete="username">
+    <label class="f" for="sPass">كلمة السر (8 حروف على الأقل)</label>
+    <input id="sPass" class="t" type="password" dir="ltr" style="text-align:right" autocomplete="new-password">
+    <button class="b" id="sBtn" type="button">إنشاء الحساب</button>
+    <div class="err" id="sErr"></div>
+  </section>
+
+  <section class="card" id="login">
+    <h1>تسجيل الدخول</h1>
+    <p class="sub">لوحة المدرس والملاك.</p>
+    <label class="f" for="u">اسم المستخدم</label>
+    <input id="u" class="t" type="text" dir="ltr" style="text-align:right" autocomplete="username" autocapitalize="none" spellcheck="false">
+    <label class="f" for="p">كلمة السر</label>
+    <input id="p" class="t" type="password" dir="ltr" style="text-align:right" autocomplete="current-password">
+    <button class="linklike small" id="pEye" type="button">إظهار كلمة السر</button>
+    <button class="b" id="lBtn" type="button">دخول</button>
+    <div class="err" id="lErr"></div>
+    <button class="linklike" id="forgotBtn" type="button">نسيت كلمة السر؟</button>
+  </section>
+
+  <section class="hide" id="recover">
+    <div class="card">
+      <div class="rowhead"><h1>استرجاع كلمة السر</h1></div>
+      <div class="note">للمالك بس. اكتب اسم المستخدم، وكود الاسترجاع اللي انت محدّده من «حسابي»، وكلمة سر جديدة.</div>
+      <label class="f" for="rcUser">اسم المستخدم</label>
+      <input id="rcUser" class="t" type="text" dir="ltr" style="text-align:right" autocomplete="username" autocapitalize="none" spellcheck="false">
+      <label class="f" for="rcCode">كود الاسترجاع</label>
+      <input id="rcCode" class="t" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="٤ أرقام" autocomplete="off" dir="ltr" style="text-align:center;letter-spacing:6px">
+      <label class="f" for="rcNew">كلمة السر الجديدة</label>
+      <input id="rcNew" class="t" type="password" autocomplete="new-password" placeholder="٨ حروف على الأقل">
+      <label class="f" for="rcNew2">تأكيد كلمة السر الجديدة</label>
+      <input id="rcNew2" class="t" type="password" autocomplete="new-password" placeholder="••••••••">
+      <button class="b" id="rcSave" type="button">تعيين كلمة السر</button>
+      <button class="b ghost" id="rcBack" type="button">رجوع لتسجيل الدخول</button>
+      <div class="err" id="rcMsg"></div>
+    </div>
+  </section>
+
+  <!-- تبويبات لوحة المالك: بتغيّر المحتوى في نفس الصفحة -->
+  <div class="tabsbar hide" id="ownerTabs">
+    <button class="tab on" type="button" data-tab="owner">نظرة عامة</button>
+    <button class="tab" type="button" data-tab="account">حسابي</button>
+    <button class="tab" type="button" data-tab="reports">التقارير</button>
+    <button class="tab" type="button" data-tab="exams">الامتحانات</button>
+    <button class="tab" type="button" data-tab="teachers">المدرسون</button>
+  </div>
+
+  <section class="hide" id="owner">
+    <div class="card">
+      <div class="rowhead"><h1>نظرة عامة</h1><div style="display:flex;gap:6px"><button class="b small ghost" id="oOut" type="button">خروج</button></div></div>
+      <div class="stats" id="oStats"></div>
+      <div class="openrow">
+        <label class="switch"><input type="checkbox" id="oMaster"><span class="slider"></span></label>
+        <div><b>المفتاح العام للامتحانات</b><br><small>لو مقفول، مفيش أي طالب يقدر يبدأ امتحان عند أي مدرس.</small></div>
+      </div>
+      <div class="openrow">
+        <button class="b small" id="oStop" type="button" style="background:#8E1B1B">إيقاف طارئ</button>
+        <div><b>الإيقاف الطارئ</b><br><small id="oStopTxt">بيوقف كل المحاولات الجارية وبيحفظ إجاباتها زي ما هي.</small></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="rowhead"><h1>المجموعات</h1></div>
+      <div class="rgrid" id="gGrid"></div>
+    </div>
+  </section>
+
+  <section class="hide" id="teachers">
+    <div class="card">
+      <div class="rowhead"><h1>المدرسون</h1><button class="b small" id="tAddBtn" type="button">إضافة مدرس</button></div>
+      <div class="hide" id="tAddBox">
+        <div class="note">اكتب اسم المدرس وبس. المنصة بتعمل له اسم مستخدم وباسوورد، وبيظهروا ليك دايمًا تحت اسمه في الجدول تحت.</div>
+        <label class="f" for="ntName">اسم المدرس</label>
+        <input id="ntName" class="t" type="text" placeholder="مثال: أ. سارة" autocomplete="off">
+        <div class="btnrow">
+          <button class="b" id="ntAdd" type="button">إضافة المدرس</button>
+          <button class="b ghost" id="ntCancel" type="button">إلغاء</button>
+        </div>
+        <div class="err" id="ntMsg"></div>
+      </div>
+      <div class="note hide" id="tCreds"></div>
+      <div class="rgrid" id="tGrid"></div>
+    </div>
+  </section>
+
+  <!-- تبويبات لوحة المدرس: نفس شكل تبويبات المالك -->
+  <div class="tabsbar hide" id="teacherTabs">
+    <button class="tab on" type="button" data-ttab="groups">مجموعاتي</button>
+    <button class="tab" type="button" data-ttab="reports">التقارير</button>
+    <button class="tab" type="button" data-ttab="exams">الامتحانات</button>
+    <button class="tab tab-out" type="button" id="cOut">خروج</button>
+  </div>
+
+  <section class="hide" id="teacher">
+    <div class="card">
+      <div class="tabactions"><button class="b small" id="gAddBtn" type="button">إضافة مجموعة</button></div>
+      <div class="hide" id="gAddBox">
+        <div class="note">اسم المجموعة والمستوى. بعد ما تتعمل، ادخل عليها من الجدول تحت عشان تضيف الطلبة.</div>
+        <label class="f" for="gName">اسم المجموعة</label>
+        <input class="t" id="gName" type="text" placeholder="مثال: مجموعة السبت" autocomplete="off">
+        <label class="f" for="gLevel">المستوى</label>
+        <select class="t" id="gLevel"></select>
+        <div class="btnrow">
+          <button class="b" id="gAdd" type="button">إنشاء المجموعة</button>
+          <button class="b ghost" id="gCancel" type="button">إلغاء</button>
+        </div>
+        <div class="err" id="gMsg"></div>
+      </div>
+      <div class="lockstrip" id="lockStrip"></div>
+      <div class="tblwrap"><table class="tbl" id="gList"></table></div>
+    </div>
+
+    <div class="card hide" id="groupCard">
+      <div class="gframe" id="gFrame">
+        <button class="b small ghost gback" id="gBack" type="button">رجوع</button>
+        <h1 id="gTitle">المجموعة</h1>
+        <div class="gmeta" id="gMeta"></div>
+      </div>
+      <div class="genrow">
+        <textarea class="t" id="sList" rows="4" placeholder="الصق أسماء الطلبة، اسم في كل سطر"></textarea>
+        <button class="b small" id="sAdd" type="button">إضافة الطلبة وإصدار الحسابات</button>
+      </div>
+      <div class="note hide" id="sCreds"></div>
+      <div class="rgrid" id="sTbl"></div>
+
+      <div class="asgbox hide" id="asgCard">
+        <div class="sesshead">
+          <h2 id="asgTitle">امتحانات الطالب</h2>
+          <span class="sessnote">تفتح للطالب امتحان لوحده بموعده، مستقل عن مواعيد المجموعة.</span>
+          <button class="bld-btn bld-btn-ghost" id="asgClose" type="button" style="margin-inline-start:auto">إغلاق</button>
+        </div>
+        <div id="asgList"></div>
+        <div class="sessform">
+          <label class="bld-fld"><span>الامتحان</span><select class="bld-in" id="asgExam"></select></label>
+          <label class="bld-fld"><span>يفتح (القاهرة)</span><input class="bld-in" id="asgOpens" type="datetime-local"></label>
+          <label class="bld-fld"><span>آخر بداية (القاهرة)</span><input class="bld-in" id="asgLatest" type="datetime-local"></label>
+          <label class="bld-fld bld-fld-xs"><span>المدة (دقيقة)</span><input class="bld-in" id="asgDur" type="number" min="5" max="240" value="60"></label>
+          <button class="bld-btn" id="asgAdd" type="button">فتح للطالب</button>
+        </div>
+        <div class="bld-msg" id="asgMsg"></div>
+      </div>
+
+      <div class="sessbox">
+        <div class="sesshead">
+          <h2>امتحانات المجموعة</h2>
+          <span class="sessnote">اختار الامتحانات اللي تفتح للمجموعة دي بس. كل مجموعة ليها اختيارها لوحدها.</span>
+        </div>
+        <div id="geList"></div>
+        <div class="bld-msg" id="geMsg"></div>
+      </div>
+
+      <div class="sessbox">
+        <div class="sesshead">
+          <h2>مواعيد الامتحان</h2>
+          <span class="sessnote">الوقت اللي بتكتبه هنا بتوقيت القاهرة، وبيتخزن عالمخزن على UTC.</span>
+        </div>
+        <div id="sessList"></div>
+        <div class="sessform">
+          <label class="bld-fld"><span>الامتحان</span><select class="bld-in" id="sessExam"></select></label>
+          <label class="bld-fld"><span>يفتح (القاهرة)</span><input class="bld-in" id="sessOpens" type="datetime-local"></label>
+          <label class="bld-fld"><span>آخر بداية (القاهرة)</span><input class="bld-in" id="sessLatest" type="datetime-local"></label>
+          <label class="bld-fld bld-fld-xs"><span>المدة (دقيقة)</span><input class="bld-in" id="sessDur" type="number" min="5" max="240" value="60"></label>
+          <button class="bld-btn" id="sessAdd" type="button">فتح موعد</button>
+        </div>
+        <div class="bld-msg" id="sessMsg"></div>
+      </div>
+    </div>
+  </section>
+
+
+  <section class="hide" id="exams">
+    <div class="card">
+      <div class="rowhead"><h1 id="exTitle">الامتحانات</h1><button class="b small ghost" id="exBack" type="button">رجوع</button></div>
+      <div id="exListWrap">
+        <div class="genrow">
+          <input class="t small" id="exCode" type="text" placeholder="كود الامتحان (مثال: A1)">
+          <input class="t small" id="exTitleDe" type="text" placeholder="اسم الامتحان بالألماني">
+          <select class="t small" id="exLevel"></select>
+          <button class="b small" id="exAdd" type="button">امتحان جديد</button>
+        </div>
+        <div class="tblwrap"><table class="tbl" id="exList"></table></div>
+      </div>
+      <div id="exEditor" class="hide">
+        <div class="bld-top">
+          <label class="bld-fld bld-fld-xs"><span>المدة (دقائق)</span>
+            <input class="bld-in" id="exDur" type="number" min="5" max="240"></label>
+          <div class="bld-acts">
+            <button class="bld-btn" id="exSave" type="button">حفظ كنسخة جديدة</button>
+            <button class="bld-btn bld-btn-soft" id="exPublish" type="button">نشر النسخة</button>
+          </div>
+          <div class="bld-msg" id="exMsg"></div>
+        </div>
+        <div id="exSections"></div>
+        <div class="bld-addsec">
+          <label class="bld-fld bld-fld-sm"><span>رقم القسم</span>
+            <input class="bld-in" id="secNum" type="text" placeholder="Teil 8"></label>
+          <label class="bld-fld"><span>اسم القسم الجديد</span>
+            <input class="bld-in" id="secTitle" type="text" placeholder="Lesen"></label>
+          <button class="bld-btn bld-btn-ghost" id="secAdd" type="button">إضافة قسم</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="hide" id="account">
+    <div class="card">
+      <div class="rowhead"><h1>حسابي</h1></div>
+      <div class="note" id="acHint">تغيّر اسم المستخدم أو كلمة السر بتاعتك من هنا. لازم تكتب كلمة السر الحالية الأول، وغير اللي انت عايزه بس.</div>
+      <div class="sessform">
+        <label class="bld-fld"><span>كلمة السر الحالية</span>
+          <input class="bld-in" id="acCur" type="password" autocomplete="current-password" placeholder="••••••••"></label>
+        <label class="bld-fld"><span>اسم المستخدم</span>
+          <input class="bld-in bld-code" id="acUser" type="text" autocomplete="username" placeholder="username"></label>
+        <label class="bld-fld"><span>كلمة السر الجديدة</span>
+          <input class="bld-in" id="acNew" type="password" autocomplete="new-password" placeholder="٨ حروف على الأقل"></label>
+        <label class="bld-fld"><span>تأكيد كلمة السر الجديدة</span>
+          <input class="bld-in" id="acNew2" type="password" autocomplete="new-password" placeholder="••••••••"></label>
+        <button class="bld-btn" id="acSave" type="button">حفظ</button>
+      </div>
+      <div class="bld-msg" id="acMsg"></div>
+    </div>
+
+    <div class="card">
+      <div class="rowhead"><h1>كود الاسترجاع</h1></div>
+      <div class="note" id="acRecState">لو نسيت كلمة السر، بتكتب كود الاسترجاع ده وتعمل كلمة سر جديدة بنفسك من شاشة الدخول.</div>
+      <div class="sessform">
+        <label class="bld-fld"><span>كلمة السر الحالية</span>
+          <input class="bld-in" id="acRecCur" type="password" autocomplete="current-password" placeholder="••••••••"></label>
+        <label class="bld-fld"><span>كود الاسترجاع (٤ لـ٦ أرقام)</span>
+          <input class="bld-in" id="acRecCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="٤٨٢١" style="text-align:center;letter-spacing:6px"></label>
+        <button class="bld-btn" id="acRecSave" type="button">حفظ الكود</button>
+        <button class="bld-btn bld-btn-ghost" id="acRecClear" type="button">إلغاء الكود</button>
+      </div>
+      <div class="bld-msg" id="acRecMsg"></div>
+    </div>
+  </section>
+
+  <section class="hide" id="reports">
+    <div class="card">
+      <div class="rowhead"><h1>التقارير والتصدير</h1><button class="b small ghost" id="rBack" type="button">رجوع</button></div>
+      <div class="sessform" id="rFilters">
+        <label class="bld-fld"><span>المجموعة</span><select class="bld-in" id="rGroup"><option value="">كل المجموعات</option></select></label>
+        <label class="bld-fld"><span>المستوى</span><select class="bld-in" id="rLevel"><option value="">كل المستويات</option></select></label>
+        <label class="bld-fld"><span>الامتحان</span><select class="bld-in" id="rExam"><option value="">كل الامتحانات</option></select></label>
+        <label class="bld-fld" id="rTeacherWrap"><span>المدرس</span><select class="bld-in" id="rTeacher"><option value="">كل المدرسين</option></select></label>
+        <button class="bld-btn" id="rRun" type="button">اعرض</button>
+        <button class="bld-btn bld-btn-ghost" id="rCsv" type="button">تنزيل CSV</button>
+        <button class="bld-btn bld-btn-soft" id="rAll" type="button">تنزيل كل الـPDF</button>
+      </div>
+      <div class="rowhead" style="margin-top:4px"><h2 style="font-size:16px;margin:0">في انتظار التصحيح</h2>
+        <button class="b small" id="rPendingBtn" type="button">تصحيح <span id="rPendingN">0</span></button></div>
+      <div class="stats" id="rStats"></div>
+      <div class="tblwrap"><table class="tbl" id="rTbl"></table></div>
+      <div class="rowhead" style="margin-top:14px"><h2 style="font-size:16px;margin:0">محاولات جارية دلوقتي <span id="rLiveN">0</span></h2>
+        <button class="b small ghost" id="rLiveBtn" type="button">تحديث</button></div>
+      <div class="tblwrap"><table class="tbl" id="rLive"></table></div>
+      <div class="rowhead" style="margin-top:14px"><h2 style="font-size:16px;margin:0">محاولات ملغاة <span id="rAbandN">0</span></h2></div>
+      <div class="tblwrap"><table class="tbl" id="rAband"></table></div>
+      <div class="bld-msg" id="rMsg"></div>
+    </div>
+    <div id="pdfStage" aria-hidden="true"></div>
+  </section>
+
+  <section class="hide" id="review">
+    <div class="card">
+      <div class="rowhead"><h1>تصحيح الإجابات</h1><button class="b small ghost" id="rvBack" type="button">رجوع</button></div>
+      <div class="note" id="rvHead"></div>
+      <div id="rvList"></div>
+      <div class="btnrow" style="margin-top:14px">
+        <button class="b" id="rvSave" type="button">تأكيد الدرجة وإظهارها للطالب</button>
+      </div>
+      <div class="err" id="rvMsg"></div>
+    </div>
+  </section>
+
+  <section class="hide" id="events">
+    <div class="card">
+      <div class="rowhead"><h1>أحداث المحاولة</h1><button class="b small ghost" id="evBack" type="button">رجوع</button></div>
+      <div class="note" id="evHead"></div>
+      <div class="rgrid" id="evList"></div>
+    </div>
+  </section>
+
+</main>
+<script src="vendor/html2canvas.min.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+<script src="report.js?v=3"></script>
+<script src="admin.js?v=49"></script>
+<script src="builder.js?v=16"></script>
+</body>
+</html>
